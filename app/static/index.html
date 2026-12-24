@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#53205f">
+  <title>WishTrack — общий вишлист</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/script.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><div class="shell topbar-inner">
+    <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
+    <div id="connection" class="connection" role="status">Подключение…</div>
+  </div></header>
+  <main class="shell">
+    <section class="hero">
+      <div><p class="eyebrow">ОБЩИЙ ВИШЛИСТ</p><h1>Желания по лучшей цене</h1>
+      <p class="intro">Сохраняйте товары, сравнивайте предложения и обновляйте цены вместе.</p></div>
+      <button id="add-product" class="button primary">＋ Добавить товар</button>
+    </section>
+    <section class="stats" aria-label="Статистика вишлиста">
+      <div class="stat"><span>Товары</span><strong id="product-count">—</strong></div>
+      <div class="stat"><span>Предложения</span><strong id="offer-count">—</strong></div>
+      <div class="stat attention"><span>Требуют проверки</span><strong id="stale-count">—</strong></div>
+    </section>
+    <section class="catalog">
+      <div class="section-head"><h2>Список желаний</h2>
+      <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option></select></label></div>
+      <div id="notice" role="alert" hidden></div>
+      <div id="products" aria-live="polite"></div>
+    </section>
+  </main>
+  <footer class="shell footer">Цены вводятся вручную. Проверяйте стоимость перед покупкой.</footer>
+  <dialog id="dialog">
+    <form id="form">
+      <div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" id="close-dialog" type="button" aria-label="Закрыть">×</button></div>
+      <div id="fields"></div>
+      <p id="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button ghost" type="button" id="cancel">Отмена</button><button class="button primary" id="save" type="submit">Сохранить</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
