@@ -14,6 +14,7 @@ const profileMatch = /^\/u\/([a-zA-Z0-9_]+)\/?$/.exec(location.pathname);
 const profileUsername = profileMatch ? profileMatch[1].toLowerCase() : null;
 const panelDialog = $("panel-dialog");
 let user = null, profile = null, ownsList = false, setupRequired = false, ready = false;
+let telegramEnabled = false, telegramLinked = false, hasPassword = false, telegramFlow = null;
 function ownerQuery(query = new URLSearchParams()) {
   if (profileUsername) query.set("username",profileUsername);
   return query;
@@ -715,7 +716,9 @@ function authForm(register) {
   if(register)pass.input.minLength=10;
   const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
   repeat.input.autocomplete="new-password";
-  beginForm(register?"Создать аккаунт":"Вход",[username.wrapper,...(register?[name.wrapper]:[]),pass.wrapper,...(register?[repeat.wrapper]:[])],async()=>{
+  const nodes=[username.wrapper,...(register?[name.wrapper]:[]),pass.wrapper,...(register?[repeat.wrapper]:[])];
+  if(telegramEnabled && !setupRequired)nodes.push(button("Вместо этого — через Telegram",()=>{dialog.close();return startTelegram("login");},"outline"));
+  beginForm(register?"Создать аккаунт":"Вход",nodes,async()=>{
     if(register && pass.input.value!==repeat.input.value)throw new Error("Пароли не совпадают");
     await api("/auth/"+(register?"register":"login"),"POST",{username:username.input.value,password:pass.input.value,...(register?{display_name:name.input.value}:{})});
     location.reload();
@@ -727,12 +730,96 @@ function showPanel(title,nodes) {
   if(!panelDialog.open)panelDialog.showModal();
 }
 $("close-panel").addEventListener("click",()=>panelDialog.close());
+panelDialog.addEventListener("close",()=>{
+  const flow=telegramFlow;
+  if(!flow)return;
+  telegramFlow=null;
+  clearTimeout(flow.timer);
+  if(flow.id && !flow.finished)api("/auth/telegram/cancel","POST",{id:flow.id}).catch(()=>{});
+});
+async function startTelegram(mode){
+  if(telegramFlow)return;
+  const flow={id:null,timer:null,finished:false};
+  telegramFlow=flow;
+  const title=mode==="link"?"Привязать Telegram":"Вход через Telegram";
+  const progress=el("p","telegram-status","Создаём одноразовый запрос…");
+  progress.setAttribute("role","status");
+  showPanel(title,[progress]);
+  const active=()=>telegramFlow===flow && panelDialog.open;
+  try{
+    const req=await api("/auth/telegram/start","POST",{mode});
+    flow.id=req.id;
+    if(!active()){api("/auth/telegram/cancel","POST",{id:flow.id}).catch(()=>{});return;}
+    const code=el("div","telegram-code");
+    code.append(el("span","","Код проверки"),el("strong","",req.code));
+    const explanation=el("p","","Открой бота, нажми «Start» или «Запустить», сравни код и подтверди запрос в Telegram. Затем вернись сюда.");
+    const linkHint=el("p","upload-help","Уже есть аккаунт? Сначала войди по паролю и привяжи Telegram в настройках, чтобы сохранить свой вишлист.");
+    linkHint.hidden=mode==="link";
+    const link=el("a","button telegram-link","Открыть Telegram");
+    link.href=req.bot_url;link.target="_blank";link.rel="noopener noreferrer";
+    const identity=el("div","telegram-identity");
+    identity.hidden=true;
+    const finish=button(mode==="link"?"Привязать аккаунт":"Продолжить вход",async()=>{
+      try{
+        finish.disabled=true;
+        const result=await api("/auth/telegram/finish","POST",{id:flow.id});
+        if(!active())return;
+        flow.finished=true;clearTimeout(flow.timer);
+        location.reload();
+      }catch(error){progress.textContent=error.message;finish.disabled=false;}
+    },"red");
+    finish.hidden=true;
+    progress.textContent="Ожидаем подтверждение…";
+    $("panel-content").replaceChildren(explanation,linkHint,code,link,progress,identity,finish);
+    async function poll(){
+      if(!active())return;
+      try{
+        const result=await api("/auth/telegram/status","POST",{id:flow.id});
+        if(!active())return;
+        if(result.status==="confirmed"){
+          progress.textContent="Telegram подтвердил запрос. Проверь аккаунт и продолжи.";
+          identity.hidden=false;
+          identity.replaceChildren(el("strong","",result.name||"Telegram"),el("span","",result.handle?"@"+result.handle:""));
+          finish.hidden=false;
+        }else if(result.status==="cancelled"){
+          progress.textContent="Запрос отменён в Telegram. Закрой окно и попробуй снова.";
+          link.hidden=true;
+        }else if(result.expires_in<=0){
+          progress.textContent="Время истекло. Закрой окно и начни заново.";
+          link.hidden=true;
+        }else{
+          progress.textContent="Ожидаем подтверждение… ("+result.expires_in+" с)";
+          flow.timer=setTimeout(poll,1800);
+        }
+      }catch(error){if(active()){progress.textContent=error.message;link.hidden=true;}}
+    }
+    await poll();
+  }catch(error){if(active())progress.textContent=error.message;}
+}
+function firstPasswordForm(){
+  dialog.close();
+  const pass=field({label:"Новый пароль (от 10 символов)",type:"password",required:true,maxLength:128});
+  const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
+  pass.input.minLength=10;pass.input.autocomplete=repeat.input.autocomplete="new-password";
+  beginForm("Установить пароль",[el("p","upload-help","После установки можно будет входить по логину @"+user.username+" и паролю, даже без Telegram."),pass.wrapper,repeat.wrapper],async()=>{
+    if(pass.input.value!==repeat.input.value)throw new Error("Пароли не совпадают");
+    await api("/auth/password","POST",{password:pass.input.value});hasPassword=true;
+  });
+}
 function settingsForm() {
   const label=el("label","setting-option");
   const check=document.createElement("input");check.type="checkbox";check.checked=user.require_login_for_offers;
   const text=el("div");text.append(el("strong","","Только авторизованные посетители"),el("p","upload-help","Если включено, гости смогут смотреть желания, но не смогут изменять, добавлять, подтверждать или удалять предложения."));
   label.append(check,text);
-  beginForm("Настройки доступа",[label],async()=>{
+  const nodes=[label];
+  if(telegramEnabled || telegramLinked){
+    const block=el("section","telegram-settings");
+    block.append(el("h3","","Telegram"),el("p","upload-help",telegramLinked?"Telegram привязан. Теперь можно входить через бота.":"Привяжи Telegram к этому аккаунту, чтобы сохранить свой вишлист и входить без пароля."));
+    if(telegramEnabled&&!telegramLinked)block.append(button("Привязать Telegram",()=>{dialog.close();return startTelegram("link");},"outline"));
+    if(!hasPassword)block.append(button("Установить пароль",firstPasswordForm,"outline"));
+    nodes.push(block);
+  }
+  beginForm("Настройки доступа",nodes,async()=>{
     user=await api("/settings","PUT",{require_login_for_offers:check.checked});
   });
 }
@@ -801,6 +888,10 @@ async function reservationsPanel(){
 function wireAccount(){
   $("account-nav").hidden=false;
   $("login-btn").hidden=!!user;$("register-btn").hidden=!!user||setupRequired;
+  $("tg-nav").hidden=!!user||!telegramEnabled||setupRequired;
+  $("tg-welcome").hidden=!!user||!telegramEnabled||setupRequired;
+  if(telegramEnabled&&!setupRequired)$("welcome-login").className="button nav-button";
+  for(const id of ["tg-nav","tg-welcome"])$(id).addEventListener("click",()=>startTelegram("login"));
   $("logout-btn").hidden=!user;$("my-list-link").hidden=!user;$("reservations-btn").hidden=!user;
   $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(error.message);}});
   $("account-name").textContent=user?"@"+user.username:"";
@@ -813,7 +904,7 @@ function wireAccount(){
 }
 async function initialize(){
   try{
-    const me=await api("/auth/me");user=me.user;setupRequired=me.setup_required;
+    const me=await api("/auth/me");user=me.user;setupRequired=me.setup_required;telegramEnabled=me.telegram_enabled;telegramLinked=me.telegram_linked;hasPassword=me.has_password;
     wireAccount();
     if(!detailId&&!profileUsername&&!user){
       $("welcome").hidden=false;$("setup-message").hidden=!setupRequired;$("welcome-register").hidden=setupRequired;return;

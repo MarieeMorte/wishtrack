@@ -255,3 +255,17 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 @media(max-width:600px){.topbar-inner{height:auto;min-height:60px;padding:9px 0;align-items:center}.account-nav{gap:5px}.account-nav .button{padding:5px 8px;font-size:11px}#account-name{font-size:11px}.nav-link{font-size:11px}.owner-tools{gap:5px}.owner-tools .button{font-size:11px;padding:7px 8px}.welcome{margin-top:20px}.stats-grid{gap:7px}.stat-metric{padding:10px}.stat-bar-row{grid-template-columns:minmax(80px,110px) 1fr 25px}.panel-body{padding:15px}.hero h1{overflow-wrap:anywhere}}
 
 .reserved-link{display:block;color:var(--violet);font-weight:750}.activity-item .button{margin-top:7px;font-size:12px;padding:5px 9px}
+
+/* Вход через Telegram в исходной цветовой гамме WishTrack. */
+.telegram-code{display:grid;gap:4px;text-align:center;padding:15px;border:1px solid #d6b05d80;border-radius:12px;background:#fcf4df;color:var(--red-dark)}
+.telegram-code span{font-size:13px;font-weight:650}
+.telegram-code strong{font-size:32px;font-variant-numeric:tabular-nums;letter-spacing:5px}
+.telegram-link{display:block;text-align:center;text-decoration:none;background:var(--violet);color:#fff;border:1px solid var(--violet)}
+.telegram-link:hover{background:var(--red);border-color:var(--red)}
+.telegram-status{font-size:14px;color:var(--muted);overflow-wrap:anywhere}
+.telegram-identity{display:grid;gap:3px;padding:12px;border:1px solid var(--line);border-left:4px solid var(--red);border-radius:8px;overflow-wrap:anywhere}
+.telegram-identity strong{color:var(--violet)}
+.telegram-identity span{font-size:13px;color:var(--muted)}
+.telegram-settings{display:grid;gap:9px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.telegram-settings h3{font-size:17px}
+.telegram-settings .button{justify-self:start}

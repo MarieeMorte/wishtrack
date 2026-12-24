@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, LargeBinary, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, LargeBinary, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -135,3 +135,27 @@ class Activity(Base):
     subject: Mapped[str] = mapped_column(String(150))
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+ 
+class TelegramIdentity(Base):
+    """Связь аккаунтов по неизменяемому числовому Telegram ID."""
+    __tablename__ = "telegram_identities"
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class TelegramChallenge(Base):
+    """Короткоживущий запрос: Telegram подтверждает личность, браузер завершает вход."""
+    __tablename__ = "telegram_challenges"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    browser_hash: Mapped[str] = mapped_column(String(64))
+    verification_code: Mapped[str] = mapped_column(String(6))
+    mode: Mapped[str] = mapped_column(String(12))
+    link_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    link_session_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    telegram_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    telegram_handle: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

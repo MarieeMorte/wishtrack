@@ -29,6 +29,9 @@ from .auth import (AuthLimiter, current_user, require_user, start_session, end_s
                    output_product, is_owner, is_archived, record_activity, user_output,
                    hash_password, verify_password, SAFE_METHODS)
 from .backup import owned_products, export_list, import_list, BackupFile, MAX_BACKUP
+from .telegram_auth import (TelegramStartInput, TelegramRequestInput, SetPasswordInput,
+                            bot_username, account_telegram, NO_PASSWORD, begin_challenge,
+                            challenge_status, cancel_challenge, finish_challenge)
 
 STATIC = Path(__file__).parent / "static"
 PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2}
@@ -93,9 +96,10 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.0.1", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.1.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
+    telegram_limiter = AuthLimiter()
     # Неверный логин и неверный пароль используют одинаковый дорогостоящий хеш.
     dummy_hash = hash_password("wishtrack-dummy-not-a-user")
 
@@ -120,7 +124,9 @@ def create_app(database_url=None):
     @app.get("/api/auth/me")
     def me(request: Request, session: Session = Depends(get_session)):
         user = current_user(request, session)
-        return {"user":user_output(user) if user else None, "setup_required":bool(legacy_ids(session))}
+        return {"user":user_output(user) if user else None, "setup_required":bool(legacy_ids(session)),
+                "telegram_enabled":bool(bot_username()), "telegram_linked":bool(account_telegram(session,user)),
+                "has_password":bool(user and user.password_hash!=NO_PASSWORD)}
 
     @app.post("/api/auth/register", status_code=201)
     def register(data: RegisterInput, request: Request, response: Response, session: Session = Depends(get_session)):
@@ -135,8 +141,9 @@ def create_app(database_url=None):
     def login(data: LoginInput, request: Request, response: Response, session: Session = Depends(get_session)):
         limiter.check(request)
         user = session.scalar(select(User).where(User.username == data.username.strip().lower()))
-        valid = verify_password(data.password, user.password_hash if user else dummy_hash)
-        if not user or not valid:
+        has_password = user and user.password_hash != NO_PASSWORD
+        valid = verify_password(data.password, user.password_hash if has_password else dummy_hash)
+        if not has_password or not valid:
             raise HTTPException(401, "Неверный логин или пароль")
         start_session(request, response, session, user)
         return user_output(user)
@@ -144,6 +151,32 @@ def create_app(database_url=None):
     @app.post("/api/auth/logout", status_code=204)
     def logout(request: Request, response: Response, session: Session = Depends(get_session)):
         end_session(request, response, session)
+
+    @app.post("/api/auth/telegram/start")
+    def telegram_start(data: TelegramStartInput, request: Request, response: Response, session: Session = Depends(get_session)):
+        telegram_limiter.check(request)
+        return begin_challenge(session,request,response,data.mode)
+
+    @app.post("/api/auth/telegram/status")
+    def telegram_status(data: TelegramRequestInput, request: Request, session: Session = Depends(get_session)):
+        return challenge_status(session,request,data.id)
+
+    @app.post("/api/auth/telegram/finish")
+    def telegram_finish(data: TelegramRequestInput, request: Request, response: Response, session: Session = Depends(get_session)):
+        return finish_challenge(session,request,response,data.id)
+
+    @app.post("/api/auth/telegram/cancel",status_code=204)
+    def telegram_cancel(data: TelegramRequestInput, request: Request, response: Response, session: Session = Depends(get_session)):
+        cancel_challenge(session,request,response,data.id)
+
+    @app.post("/api/auth/password",status_code=204)
+    def set_first_password(data: SetPasswordInput, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request,session)
+        user = session.scalar(select(User).where(User.id==viewer.id).with_for_update())
+        if user.password_hash!=NO_PASSWORD or not account_telegram(session,user):
+            raise HTTPException(409,"Пароль уже установлен; изменение существующего пароля пока не поддерживается")
+        user.password_hash=hash_password(data.password)
+        session.commit()
 
     @app.get("/api/profile/{username}", response_model=UserOutput)
     def profile(username: str, request: Request, session: Session = Depends(get_session)):
