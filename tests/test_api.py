@@ -1000,3 +1000,46 @@ def test_secret_reservation_owner_views_identical_and_closed_cancellation(client
     client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"public"}).raise_for_status()
     assert second.get(endpoint).json()["reservation_status"]=="free"
     assert second.post(endpoint+"/reserve").status_code==200
+
+
+def test_frontend_cache_and_dom_contract(client):
+    """HTML, CSS и JS согласованы; новая версия ресурсов получает новый URL."""
+    from hashlib import sha256
+    from html.parser import HTMLParser
+    import json
+    import re
+
+    class IdParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.ids = []
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            if "id" in values:
+                self.ids.append(values["id"])
+
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    for path in ("/u/dasha", "/wish/123"):
+        page = client.get(path)
+        assert page.text == response.text
+        assert page.headers["cache-control"] == "no-store"
+
+    parser = IdParser()
+    parser.feed(response.text)
+    assert len(parser.ids) == len(set(parser.ids))
+    for filename in ("script.js", "style.css"):
+        asset = client.get("/static/" + filename)
+        assert asset.status_code == 200
+        assert "no-cache" in asset.headers["cache-control"]
+        assert "must-revalidate" in asset.headers["cache-control"]
+        revision = sha256(asset.content).hexdigest()[:16]
+        assert f'"/static/{filename}?v={revision}"' in response.text
+        if filename == "script.js":
+            required = json.loads(re.search(r"const REQUIRED_IDS\s*=\s*(\[.*?\]);", asset.text).group(1))
+            assert set(required) <= set(parser.ids)
+            literal_ids = set(re.findall(r'\$\("([^"]+)"\)', asset.text))
+            assert literal_ids <= set(required)
+    assert client.get("/api/auth/me").headers["cache-control"] == "no-store"

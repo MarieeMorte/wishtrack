@@ -1,3 +1,42 @@
+(() => {
+"use strict";
+
+// Проверяем согласованность разметки и скрипта ДО обращения к элементам.
+const REQUIRED_IDS = ["account-nav", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-local", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
+const refreshParameter = "_wt_refresh";
+function freshPage(){
+  const url=new URL(location.href);
+  url.searchParams.set(refreshParameter,String(Date.now()));
+  document.body.style.visibility="hidden";
+  location.replace(url.href);
+}
+function recoveryNotice(message, replacePage=false){
+  let banner=document.getElementById("page-recovery");
+  if(!banner){
+    banner=document.createElement("section");
+    banner.id="page-recovery";banner.className="shell recovery-notice";
+    banner.setAttribute("role","alert");
+    const text=document.createElement("p");text.className="recovery-text";
+    const refresh=document.createElement("button");
+    refresh.type="button";refresh.className="button red";refresh.textContent="Обновить страницу";
+    refresh.addEventListener("click",freshPage);
+    banner.append(text,refresh);
+  }
+  banner.querySelector(".recovery-text").textContent=message;
+  if(replacePage){document.body.replaceChildren(banner);document.body.style.visibility="visible";}
+  else if(!banner.isConnected)document.body.prepend(banner);
+}
+const missing=REQUIRED_IDS.filter(id=>!document.getElementById(id));
+if(missing.length){
+  console.warn("WishTrack: несовместимая версия страницы, отсутствуют элементы",missing);
+  if(!new URL(location.href).searchParams.has(refreshParameter)){freshPage();}
+  else recoveryNotice("Страница устарела. Обнови её ещё раз после завершения обновления приложения.",true);
+  return;
+}
+if(new URL(location.href).searchParams.has(refreshParameter)){
+  const url=new URL(location.href);url.searchParams.delete(refreshParameter);
+  history.replaceState(history.state,"",url.href);
+}
 const $ = id => document.getElementById(id);
 const root = $("products");
 const dialog = $("dialog");
@@ -16,6 +55,7 @@ const profileMatch = /^\/u\/([a-zA-Z0-9_]+)\/?$/.exec(location.pathname);
 const profileUsername = profileMatch ? profileMatch[1].toLowerCase() : null;
 const panelDialog = $("panel-dialog");
 let user = null, profile = null, ownsList = false, setupRequired = false, ready = false;
+let initialized = false, checkingSession = false, navigatingAway = false;
 let telegramEnabled = false, telegramLinked = false, hasPassword = false, telegramFlow = null;
 function ownerQuery(query = new URLSearchParams()) {
   if (profileUsername) query.set("username",profileUsername);
@@ -51,14 +91,14 @@ function button(label, handler, className = "outline") {
   node.addEventListener("click", async () => {
     node.disabled = true;
     try { await handler(); }
-    catch (error) { notify(error.message); }
+    catch (error) { notify(userMessage(error)); }
     finally { node.disabled = false; }
   });
   return node;
 }
 
 async function api(path, method = "GET", data) {
-  const options = { method, headers: {"X-WishTrack-Request":"1"} };
+  const options = { method, cache:"no-store", headers: {"X-WishTrack-Request":"1"} };
   if (data !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(data);
@@ -77,12 +117,31 @@ async function api(path, method = "GET", data) {
   return response.status === 204 ? null : response.json();
 }
 
-function setError(id, message = "") {
-  $(id).textContent = message;
-  $(id).hidden = !message;
+function userMessage(error){
+  if(error instanceof TypeError||error instanceof ReferenceError||error instanceof SyntaxError||
+     error instanceof RangeError||error instanceof DOMException){
+    console.error("WishTrack: ошибка интерфейса",error);
+    return "Не удалось выполнить действие. Обнови страницу и попробуй снова.";
+  }
+  return typeof error?.message==="string"&&error.message
+    ? error.message : "Что-то пошло не так. Обнови страницу и попробуй снова.";
 }
-function notify(message = "") { setError("notice", message); }
+function setError(id, message = "") {
+  const target=$(id);
+  if(!target){if(message)recoveryNotice(message);return;}
+  target.textContent=message;target.hidden=!message;
+}
+function notify(message = "") {
+  if(message&&$("workspace")?.hidden){recoveryNotice(message);return;}
+  setError("notice",message);
+}
 function formError(message = "") { setError("form-error", message); }
+window.addEventListener("error",event=>{
+  if(event.error)recoveryNotice(userMessage(event.error));
+});
+window.addEventListener("unhandledrejection",event=>{
+  recoveryNotice(userMessage(event.reason));
+});
 
 function field({label, name, value, type, multiline, required, maxLength, placeholder, step, min}) {
   const wrapper = el("label", "", label);
@@ -350,7 +409,7 @@ form.addEventListener("submit", async event => {
     await saveAction();
     dialog.close();
     await load();
-  } catch (error) { formError(error.message); }
+  } catch (error) { formError(userMessage(error)); }
   finally { $("save").disabled = false; }
 });
 
@@ -375,7 +434,7 @@ $("confirm-form").addEventListener("submit",async event => {
     await confirmAction();
     confirmDialog.close();
     await load();
-  } catch(error) { setError("confirm-error",error.message); }
+  } catch(error) { setError("confirm-error",userMessage(error)); }
   finally { $("confirm-delete").disabled = false; }
 });
 
@@ -571,7 +630,7 @@ async function loadHistory(product, panel) {
     function change(){const id=Number(selector.value);historySelection.set(product.id,id);showHistoryRecords(container,grouped.get(id));}
     selector.addEventListener("change",change);change();
   } catch(error) {
-    if(panel.isConnected && !panel.hidden)panel.replaceChildren(el("p","form-error",error.message));
+    if(panel.isConnected && !panel.hidden)panel.replaceChildren(el("p","form-error",userMessage(error)));
   }
 }
 
@@ -608,7 +667,7 @@ async function loadComments(product,panel){
         list.append(item);
       }
       offset+=rows.length;more.hidden=rows.length<30;
-    }catch(e){error.hidden=false;error.textContent=e.message;}
+    }catch(e){error.hidden=false;error.textContent=userMessage(e);}
     finally{loading=false;more.disabled=false;}
   }
   panel.replaceChildren(controls);
@@ -625,7 +684,7 @@ async function loadComments(product,panel){
       try{
         await api("/products/"+product.id+"/comments","POST",{body:body.input.value});
         commentDrafts.delete(product.id);await load();
-      }catch(e){error.hidden=false;error.textContent=e.message;}
+      }catch(e){error.hidden=false;error.textContent=userMessage(e);}
       finally{submit.disabled=false;}
     });
     panel.append(form);
@@ -797,7 +856,7 @@ async function saveManualOrder(ids){
   if(ids.join(",")===previous.join(","))return;
   savingOrder=true;root.classList.add("order-saving");
   try{await api("/products/order","PUT",{product_ids:ids});await load();}
-  catch(error){await load();notify(error.message);}
+  catch(error){await load();notify(userMessage(error));}
   finally{savingOrder=false;root.classList.remove("order-saving");}
 }
 function moveBy(id,delta){
@@ -935,7 +994,7 @@ async function toggleSubscription(event){
     notify();
   }catch(error){
     if(error.status===404||error.status===401)await load();
-    notify(error.message);
+    notify(userMessage(error));
   }finally{control.disabled=false;}
 }
 async function load() {
@@ -960,10 +1019,11 @@ async function load() {
     }
   } catch (error) {
     if (id !== loadId) return;
-    if(detailId){profile=null;syncSubscriptionButtons();render([]);notify(error.message);}
+    if(error.status===401)void recheckSession({refreshList:false});
+    if(detailId){profile=null;syncSubscriptionButtons();render([]);notify(userMessage(error));}
     else{
       if(error.status===401||error.status===404){profile=null;syncSubscriptionButtons();root.replaceChildren();$("hero").hidden=true;$("list-controls").hidden=true;$("owner-tools").hidden=true;}
-      notify(error.message);
+      notify(userMessage(error));
     }
   }
 }
@@ -1074,7 +1134,7 @@ async function startTelegram(mode){
         if(!active())return;
         flow.finished=true;stopTelegramTimers(flow);
         location.reload();
-      }catch(error){if(active()&&!flow.ended){progress.textContent=error.message;finish.disabled=false;}}
+      }catch(error){if(active()&&!flow.ended){progress.textContent=userMessage(error);finish.disabled=false;}}
     },"telegram-button");
     finish.hidden=true;
     progress.textContent="Ожидаем подтверждение…";
@@ -1107,10 +1167,10 @@ async function startTelegram(mode){
         }else{
           flow.timer=setTimeout(poll,1800);
         }
-      }catch(error){if(active()&&!flow.ended)endFlow(error.message);}
+      }catch(error){if(active()&&!flow.ended)endFlow(userMessage(error));}
     }
     await poll();
-  }catch(error){if(active()){stopTelegramTimers(flow);progress.textContent=error.message;}}
+  }catch(error){if(active()){stopTelegramTimers(flow);progress.textContent=userMessage(error);}}
 }
 function firstPasswordForm(){
   dialog.close();
@@ -1281,7 +1341,7 @@ async function subscriptionsPanel(){
         await api("/subscriptions/"+entry.id,"DELETE");
         if(profile?.subscription_id===entry.id){profile.subscription_id=null;syncSubscriptionButtons();}
         await subscriptionsPanel();
-      }catch(e){error.textContent=e.message;error.hidden=false;}
+      }catch(e){error.textContent=userMessage(e);error.hidden=false;}
     },"outline");
     item.append(info,remove);list.append(item);
   }
@@ -1304,7 +1364,7 @@ async function reservationsPanel(){
         await api("/reservations/"+entry.product_id,"DELETE");
         if(panelDialog.open&&list.isConnected)await reservationsPanel();
         await load();
-      }catch(e){error.textContent=e.message;error.hidden=false;}
+      }catch(e){error.textContent=userMessage(e);error.hidden=false;}
     },"outline"));
     list.append(item);
   }
@@ -1338,7 +1398,7 @@ function userSearchPanel(){
       offset+=rows.length;
       status.textContent=offset?"Найдено: "+offset+(rows.length===20?" или больше":""):"Пользователи не найдены.";
       more.hidden=rows.length!==20;
-    }catch(error){if(active()&&id===serial)status.textContent=error.message;}
+    }catch(error){if(active()&&id===serial)status.textContent=userMessage(error);}
   }
   query.input.addEventListener("input",()=>{
     clearTimeout(timer);serial++;offset=0;list.replaceChildren();more.hidden=true;
@@ -1397,26 +1457,59 @@ function wireAccount(){
   if(telegramEnabled&&!setupRequired)$("welcome-login").className="button nav-button";
   for(const id of ["tg-nav","tg-welcome"])$(id).addEventListener("click",()=>startTelegram("login"));
   $("logout-btn").hidden=!user;$("my-list-link").hidden=!user;$("reservations-btn").hidden=!user;$("subscriptions-btn").hidden=!user;
-  $("subscriptions-btn").addEventListener("click",async()=>{try{await subscriptionsPanel();}catch(error){showPanel("Мои подписки",[el("p","form-error",error.message)]);}});
+  $("subscriptions-btn").addEventListener("click",async()=>{try{await subscriptionsPanel();}catch(error){showPanel("Мои подписки",[el("p","form-error",userMessage(error))]);}});
   for(const id of ["subscribe-list","subscribe-detail"])$(id).addEventListener("click",toggleSubscription);
-  $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(error.message);}});
+  $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(userMessage(error));}});
   syncAccountProfile();
   $("account-name").addEventListener("click",profileForm);
   $("find-users-btn").addEventListener("click",userSearchPanel);
   for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
   for(const id of ["register-btn","welcome-register"])$(id).addEventListener("click",()=>authForm(true));
-  $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(error.message);}});
+  $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(userMessage(error));}});
   for(const [id,handler] of [["settings-btn",settingsForm],["stats-btn",statsPanel],["activity-btn",activityPanel],["backup-btn",backupPanel],["share-list",()=>openShare("/u/"+user.username,"Поделиться вишлистом","Ссылка на вишлист")]]) {
-    $(id).addEventListener("click",async()=>{try{await handler();}catch(error){notify(error.message);}});
+    $(id).addEventListener("click",async()=>{try{await handler();}catch(error){notify(userMessage(error));}});
   }
+}
+function applyAccountInfo(me){
+  user=me.user;setupRequired=me.setup_required;telegramEnabled=me.telegram_enabled;
+  telegramLinked=me.telegram_linked;hasPassword=me.has_password;
+}
+function openDialog(){
+  return dialog.open||confirmDialog.open||shareDialog.open||panelDialog.open;
+}
+function reloadCurrentPage(){
+  if(navigatingAway)return;
+  navigatingAway=true;ready=false;++loadId;clearTimeout(searchTimer);
+  document.body.style.visibility="hidden";
+  location.reload();
+}
+async function recheckSession({refreshList=true}={}){
+  if(!initialized||checkingSession||navigatingAway||document.visibilityState==="hidden")return;
+  checkingSession=true;
+  const previous=user?.username??null;
+  try{
+    const me=await api("/auth/me");
+    if(navigatingAway)return;
+    if((me.user?.username??null)!==previous||me.setup_required!==setupRequired||
+       me.telegram_enabled!==telegramEnabled){
+      reloadCurrentPage();return;
+    }
+    // Не перерисовываем открытую форму, если личность не изменилась.
+    if(openDialog())return;
+    applyAccountInfo(me);
+    syncAccountProfile();
+    if(ownsList&&!detailId){profile=user;privacyUi();renderProfile();}
+    if(refreshList)await load();
+  }catch(error){if(!navigatingAway)notify(userMessage(error));}
+  finally{checkingSession=false;}
 }
 async function initialize(){
   try{
-    const me=await api("/auth/me");user=me.user;setupRequired=me.setup_required;telegramEnabled=me.telegram_enabled;telegramLinked=me.telegram_linked;hasPassword=me.has_password;
+    const me=await api("/auth/me");applyAccountInfo(me);
     document.body.classList.toggle("auth-screen",!detailId&&!profileUsername&&!user);
     wireAccount();
     if(!detailId&&!profileUsername&&!user){
-      $("welcome").hidden=false;$("setup-message").hidden=!setupRequired;$("welcome-register").hidden=setupRequired;return;
+      $("welcome").hidden=false;$("setup-message").hidden=!setupRequired;$("welcome-register").hidden=setupRequired;initialized=true;return;
     }
     $("workspace").hidden=false;
     if(!detailId){
@@ -1430,8 +1523,29 @@ async function initialize(){
       $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
       document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;
     }
-    ready=true;await load();
-  }catch(error){$("workspace").hidden=false;$("hero").hidden=true;$("list-controls").hidden=true;notify(error.message);}
+    ready=true;await load();initialized=true;
+  }catch(error){
+    $("workspace").hidden=false;$("hero").hidden=true;$("list-controls").hidden=true;$("owner-tools").hidden=true;
+    notify(userMessage(error));
+  }
 }
-window.addEventListener("focus", () => { if (!dialog.open && !confirmDialog.open && !shareDialog.open && !panelDialog.open) load(); });
+// BFCache может вернуть DOM и JavaScript без повторной инициализации.
+// Скрываем устаревший экран перед восстановлением и заново проверяем сессию.
+window.addEventListener("pagehide",event=>{
+  if(event.persisted){
+    navigatingAway=true;ready=false;++loadId;clearTimeout(searchTimer);
+    document.body.style.visibility="hidden";
+  }
+});
+window.addEventListener("pageshow",event=>{
+  if(event.persisted){
+    navigatingAway=false;
+    reloadCurrentPage();
+  }
+});
+window.addEventListener("focus",()=>{void recheckSession();});
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="visible")void recheckSession();
+});
 initialize();
+})();

@@ -557,3 +557,8 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
   .auth-dialog .dialog-actions{display:grid;grid-template-columns:1fr}
   .auth-dialog .dialog-actions .button{width:100%;font-size:13px;padding-inline:8px}
 }
+
+/* Безопасное восстановление после устаревшей страницы или сбоя интерфейса. */
+.recovery-notice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;margin-top:16px;margin-bottom:16px;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:10px;color:var(--ink);font-size:14px}
+.recovery-text{flex:1;min-width:180px;overflow-wrap:anywhere}
+.recovery-notice .button{flex-shrink:0;font-size:13px}
