@@ -157,12 +157,11 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 .filter-box{background:#fffaf9;border:1px solid var(--line);border-radius:11px;margin:0 0 18px;overflow:hidden}
 .filter-box summary{cursor:pointer;padding:11px 15px;color:var(--violet);font-weight:700;font-size:14px}
 #filter-count{font-size:11px;padding:3px 7px;border-radius:10px;background:#eaddbd;color:#614a26;margin-left:4px}
-.filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:11px;padding:0 15px 13px}
-.filters label{color:var(--muted);font-size:12px;display:grid;gap:5px;font-weight:650}
-.filters input,.filters select{font-size:13px;width:100%;padding:8px 9px}
-.filters .freshness-filter{grid-column:span 2}
+.filters{display:grid;grid-template-columns:minmax(120px,1fr) minmax(142px,1.15fr) minmax(118px,.95fr) minmax(118px,.95fr) minmax(215px,1.55fr) auto;align-items:end;gap:10px;padding:0 15px 13px}
+.filters label{min-width:0;color:var(--muted);font-size:12px;display:grid;gap:5px;font-weight:650}
+.filters input,.filters select{font-size:13px;width:100%;height:38px;padding:8px 9px}
 .filter-check input{width:auto;accent-color:var(--red)}
-.filters .button{justify-self:end;grid-column:span 2;font-size:12px;padding:8px 10px}
+.filters .button{justify-self:end;min-height:38px;font-size:12px;padding:8px 10px}
 .priority-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.3;font-weight:750;border-radius:20px;padding:4px 8px;white-space:nowrap;vertical-align:middle}
 .priority-high{background:#f0dce2;color:#733047}
 .priority-normal{background:#eadfc9;color:#654a2a}
@@ -196,7 +195,8 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 .share-feedback{margin-top:10px;font-size:13px;color:var(--violet);font-weight:600}
 #share-dialog .dialog-body{max-height:calc(100dvh - 160px)}
 .archive-help{font-size:13px;color:var(--muted)}
-@media(max-width:850px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters .freshness-filter,.filters .button{grid-column:span 1}}
+@media(max-width:999px){.filters{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:570px){
   .hero-side{width:100%;align-items:stretch;gap:12px}.hero-side .button{align-self:flex-start}
   .total-box{text-align:left;min-width:0;padding:10px 12px}.total-box strong{font-size:24px}
@@ -460,27 +460,29 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 .topbar{border-bottom:1px solid var(--header-line)}
 .auth-screen .topbar-inner{min-height:88px;gap:20px}
 .auth-screen .account-nav{
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
-  width:min(830px,100%);
+  display:flex;
+  flex-wrap:nowrap;
+  width:min(770px,100%);
   min-width:0;
-  gap:8px;
+  gap:10px;
 }
 .auth-screen .account-nav .button{
   display:inline-flex;
   align-items:center;
   justify-content:center;
   gap:7px;
-  min-width:0;
-  width:100%;
+  flex:0 0 auto;
+  min-width:116px;
   height:52px;
-  padding:6px 8px;
+  padding:6px 18px;
   font-size:14px;
   font-weight:650;
   white-space:normal;
   text-align:center;
   line-height:1.2;
 }
+.auth-screen #register-btn{min-width:142px}
+.auth-screen #theme-toggle{min-width:158px}
 .auth-screen .account-nav .theme-label{display:grid}
 .auth-screen .theme-icon{font-size:18px;flex-shrink:0}
 .auth-screen .welcome-actions{gap:10px}
@@ -489,7 +491,7 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
   justify-content:center;
   align-items:center;
   min-height:52px;
-  min-width:142px;
+  min-width:170px;
   padding:10px 18px;
   font-size:15px;
 }
@@ -559,12 +561,19 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 }
 @media(max-width:900px){
   .auth-screen .topbar-inner{flex-wrap:wrap;gap:12px;padding-block:14px}
-  .auth-screen .account-nav{width:100%;grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
+  .auth-screen .account-nav{width:100%}
+}
+@media(max-width:700px){
+  .auth-screen .account-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .auth-screen #find-users-form{grid-column:1/-1}
+  .auth-screen .account-nav .button{width:100%;min-width:0;padding-inline:8px}
+  .auth-screen #register-btn,.auth-screen #theme-toggle{min-width:0}
 }
 @media(max-width:540px){
-  .auth-screen .account-nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-  .auth-screen #find-users-btn{grid-column:1/-1}
+  .auth-screen .account-nav{gap:7px}
   .auth-screen .account-nav .button{height:50px;font-size:13px}
+  .auth-screen .theme-label>span{white-space:normal}
+  .auth-screen .theme-toggle{gap:4px}
   .auth-screen .welcome-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .auth-screen .welcome-actions #tg-welcome{grid-column:1/-1}
   .auth-screen .welcome-actions .button{min-width:0;min-height:50px;padding:9px 10px;font-size:14px}
@@ -615,4 +624,62 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
   .filters .freshness-filter,.filters .button{grid-column:1/-1}
   .product-controls{gap:5px}
   .product-controls .button{min-height:34px;padding-inline:8px}
+}
+
+/* В шапке — настоящее поле поиска, а не ещё одна кнопка навигации. */
+.account-nav .people-search{
+  --search-height:40px;
+  position:relative;flex:0 1 200px;min-width:175px;width:200px;
+  height:var(--search-height);
+}
+.account-nav .people-search input{
+  display:block;width:100%;height:100%;
+  border:1px solid #ffffff3d;border-radius:9px;
+  background:#140d1b55;color:#fff;caret-color:#fff;
+  padding:0 38px 0 12px;font-size:13px;font-weight:500;
+  transition:border-color .15s,background-color .15s;
+}
+.account-nav .people-search input::placeholder{color:#d6c6d9;opacity:1}
+.account-nav .people-search input:focus{border-color:#d6b05d;background:#ffffff0b}
+.account-nav .people-search input::-webkit-search-cancel-button{cursor:pointer}
+.people-search-submit{
+  position:absolute;right:3px;top:3px;bottom:3px;width:32px;
+  display:grid;place-items:center;padding:0;border:0;border-radius:6px;
+  background:transparent;color:#e5c779;transition:background-color .15s,color .15s;
+}
+.people-search-submit:hover{background:#ffffff14;color:#fff}
+.search-lens{
+  width:14px;height:14px;border:2px solid currentColor;
+  border-radius:50%;position:relative;display:block;margin:0 3px 3px 0;
+}
+.search-lens::after{
+  content:"";position:absolute;top:10px;left:9px;
+  width:7px;height:2px;background:currentColor;border-radius:1px;
+  transform:rotate(45deg);transform-origin:left center;
+}
+.auth-screen .account-nav .people-search{
+  --search-height:52px;
+  flex:1 1 270px;min-width:210px;width:100%;
+}
+.auth-screen .account-nav .people-search input{font-size:14px;padding-left:15px;padding-right:46px}
+.auth-screen .people-search-submit{width:40px}
+@media(max-width:700px){
+  .auth-screen .account-nav .people-search{min-width:0;max-width:none}
+}
+@media(max-width:600px){
+  body:not(.auth-screen) .account-nav{width:100%}
+  body:not(.auth-screen) .account-nav .people-search{flex:1 0 100%;width:100%}
+}
+@media(max-width:540px){
+  .auth-screen .account-nav .people-search{--search-height:50px}
+}
+/* На широком экране все элементы шапки личного кабинета в одной строке. */
+@media(min-width:1160px){
+  body:not(.auth-screen) .account-nav{flex-wrap:nowrap;gap:6px;min-width:0}
+  body:not(.auth-screen) .account-nav .button:not(.account-profile){padding-inline:10px;flex-shrink:0}
+  body:not(.auth-screen) .nav-link{white-space:nowrap;flex-shrink:0}
+  body:not(.auth-screen) .account-nav .people-search{flex:0 1 190px;width:190px}
+  body:not(.auth-screen) .account-nav .people-search input{font-size:12px}
+  body:not(.auth-screen) .account-nav .account-profile{min-width:70px;max-width:170px;flex:0 1 auto}
+  body:not(.auth-screen) .account-profile>span:last-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }

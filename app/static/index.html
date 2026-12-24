@@ -13,7 +13,10 @@
   <header class="topbar"><div class="shell topbar-inner">
     <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
     <nav id="account-nav" class="account-nav" aria-label="Аккаунт" hidden>
-      <button id="find-users-btn" class="button nav-button" type="button">Найти пользователей</button>
+      <form id="find-users-form" class="people-search" role="search" aria-label="Поиск пользователей" autocomplete="off">
+        <input id="find-users-query" type="search" name="wishtrack_header_people_query" maxlength="80" autocomplete="off" spellcheck="false" autocapitalize="off" aria-label="Имя или логин пользователя" placeholder="Найти пользователей">
+        <button id="find-users-btn" class="people-search-submit" type="submit" aria-label="Найти пользователей" title="Найти пользователей"><span class="search-lens" aria-hidden="true"></span></button>
+      </form>
       <a id="my-list-link" class="nav-link" href="/" hidden>Мой вишлист</a>
       <button id="subscriptions-btn" class="button nav-button" type="button" hidden>Мои подписки</button>
       <button id="reservations-btn" class="button nav-button" type="button" hidden>Мои резервы</button>

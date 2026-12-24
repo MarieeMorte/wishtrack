@@ -1056,10 +1056,12 @@ def test_frontend_cache_and_dom_contract(client):
         def __init__(self):
             super().__init__()
             self.ids = []
+            self.elements = {}
         def handle_starttag(self, tag, attrs):
             values = dict(attrs)
             if "id" in values:
                 self.ids.append(values["id"])
+                self.elements[values["id"]] = (tag, values)
 
     response = client.get("/")
     assert response.status_code == 200
@@ -1073,6 +1075,13 @@ def test_frontend_cache_and_dom_contract(client):
     parser = IdParser()
     parser.feed(response.text)
     assert len(parser.ids) == len(set(parser.ids))
+    tag, attrs = parser.elements["find-users-form"]
+    assert tag == "form" and attrs["role"] == "search" and attrs["autocomplete"] == "off"
+    tag, attrs = parser.elements["find-users-query"]
+    assert tag == "input" and attrs["type"] == "search" and attrs["autocomplete"] == "off"
+    assert attrs["maxlength"] == "80"
+    tag, attrs = parser.elements["find-users-btn"]
+    assert tag == "button" and attrs["type"] == "submit" and attrs["aria-label"]
     for filename in ("script.js", "style.css"):
         asset = client.get("/static/" + filename)
         assert asset.status_code == 200

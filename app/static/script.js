@@ -2,7 +2,7 @@
 "use strict";
 
 // Проверяем согласованность разметки и скрипта ДО обращения к элементам.
-const REQUIRED_IDS = ["account-nav", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
+const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
 const refreshParameter = "_wt_refresh";
 const recoveryAttempt = new URL(location.href).searchParams.has(refreshParameter);
 const revision = document.querySelector('meta[name="wishtrack-ui"]')?.content
@@ -35,6 +35,7 @@ function recoveryNotice(message, replacePage=false){
 // а не ищем их снова после каждого асинхронного запроса.
 const shellNodes = new Map(REQUIRED_IDS.map(id=>[id,document.getElementById(id)]));
 const missing=REQUIRED_IDS.filter(id=>!shellNodes.get(id));
+if(shellNodes.get("find-users-form") && shellNodes.get("find-users-form").tagName!=="FORM")missing.push("find-users-form (тип элемента)");
 if(shellNodes.get("stale-filter") && shellNodes.get("stale-filter").tagName!=="SELECT")missing.push("stale-filter (тип элемента)");
 if(missing.length){
   console.warn("WishTrack: несовместимая версия страницы, отсутствуют элементы",missing);
@@ -1465,8 +1466,8 @@ async function reservationsPanel(){
   if(!rows.length)list.append(el("p","upload-help","У тебя пока нет зарезервированных подарков."));
   showPanel("Мои резервы",[el("p","upload-help","Эти записи видишь только ты. Владельцам вишлистов резервы не показываются."),error,list]);
 }
-function userSearchPanel(){
-  const query=field({label:"Имя или логин",name:"wishtrack_people_query",type:"search",maxLength:80,placeholder:"Например, Дарья или @dasha"});
+function userSearchPanel(initialQuery=""){
+  const query=field({label:"Имя или логин",name:"wishtrack_people_query",type:"search",value:initialQuery,maxLength:80,placeholder:"Например, Дарья или @dasha"});
   const status=el("p","upload-help","Введи имя или логин.");status.setAttribute("aria-live","polite");
   const list=el("div","activity-list user-results");
   let serial=0,timer,offset=0;
@@ -1500,11 +1501,14 @@ function userSearchPanel(){
     timer=setTimeout(()=>{if(active())search();},200);
   });
   showPanel("Найти пользователей",[query.wrapper,status,list,more]);
+  if(!active())return;
   query.input.focus();
+  if(initialQuery.trim())void search();
 }
 function syncAccountProfile(){
   const control=$("account-name");control.hidden=!user;
   control.replaceChildren();
+  control.title=user?"@"+user.username:"";
   if(user)control.append(avatarPicture(user),el("span","","@"+user.username));
 }
 function syncTheme(){
@@ -1566,7 +1570,11 @@ function wireAccount(){
   $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(userMessage(error));}});
   syncAccountProfile();
   $("account-name").addEventListener("click",profileForm);
-  $("find-users-btn").addEventListener("click",userSearchPanel);
+  $("find-users-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    if(!ensureActivePage())return;
+    userSearchPanel($("find-users-query").value);
+  });
   for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
   for(const id of ["register-btn","welcome-register"])$(id).addEventListener("click",()=>authForm(true));
   $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(userMessage(error));}});
