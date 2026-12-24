@@ -419,3 +419,76 @@ def test_backup_and_stats_integrity(client):
     history=other.get(f"/api/products/{restored['id']}/history").json()
     assert len(history)==3 and len([h for h in history if not h["current_offer"]])==2
     assert len(client.get("/api/products?status=all").json())==2
+
+
+def test_discard_legacy_preserves_owned_data(client):
+    from app.auth import legacy_ids
+    from app.bootstrap import discard_legacy
+    from app.history import price_point
+    from app.models import Product, ProductOwner, ProductImage, ProductPreferences, PricePoint, User, LoginSession
+    from sqlalchemy import select, func
+    kept = client.post("/api/products",json={"name":"Моё желание","image_data":make_image_data(),
+        "offers":[{"url":"https://ozon.ru/item/keep","price":"199"}]}).json()
+    with Session(client.app.state.engine) as session:
+        legacy = Product(name="Тест без владельца",description="",image=ProductImage(data=b"test",revision="legacy"),
+                         preferences=ProductPreferences(priority="high"),
+                         offers=[Offer(marketplace="Ozon",url="https://ozon.ru/test",price=500)])
+        session.add(legacy)
+        session.flush()
+        pid, oid = legacy.id, legacy.offers[0].id
+        session.add(price_point(legacy.offers[0],"baseline"))
+        session.commit()
+        assert legacy_ids(session) == [pid]
+        # Даже если в переданных ID оказался защищённый товар, транзакция отменяется целиком.
+        with pytest.raises(RuntimeError):
+            discard_legacy(session,[pid,kept["id"]])
+        assert session.get(Product,pid) is not None
+        assert session.get(Product,kept["id"]) is not None
+        assert discard_legacy(session,legacy_ids(session))==1
+        session.expire_all()
+        assert session.get(Product,pid) is None
+        assert session.get(Offer,oid) is None
+        assert session.get(ProductImage,pid) is None
+        assert session.get(ProductPreferences,pid) is None
+        assert session.scalar(select(func.count()).select_from(PricePoint).where(PricePoint.product_id==pid))==0
+        assert session.get(ProductOwner,kept["id"]) is not None
+        assert session.scalar(select(func.count()).select_from(User))==1
+        assert session.scalar(select(func.count()).select_from(LoginSession))==1
+    assert client.get("/api/auth/me").json()["setup_required"] is False
+    assert client.get(f"/api/products/{kept['id']}").json()["name"]=="Моё желание"
+    assert client.get(kept["image_url"]).status_code==200
+
+
+def test_discard_legacy_cli_allows_fresh_registration(tmp_path, monkeypatch, capsys):
+    import app.bootstrap as bootstrap
+    from app.database import Base, make_engine
+    from app.models import Product, Offer
+    url=f"sqlite:///{tmp_path/'discard.sqlite3'}"
+    engine=make_engine(url)
+    Base.metadata.create_all(engine,tables=[Product.__table__,Offer.__table__])
+    with Session(engine) as session:
+        old=Product(name="Старая тестовая запись",description="")
+        # Запишем таблицы без обращения к отношениям, которые ещё не созданы.
+        session.execute(Product.__table__.insert().values(name=old.name,description="",id=11))
+        session.execute(Offer.__table__.insert().values(product_id=11,marketplace="Ozon",url="https://ozon.ru/test",price=100))
+        session.commit()
+    engine.dispose()
+    monkeypatch.setattr(bootstrap,"make_engine",lambda: make_engine(url))
+    monkeypatch.setattr("sys.argv",["bootstrap","--discard-legacy"])
+    monkeypatch.setattr("builtins.input",lambda _: "NO")
+    bootstrap.main()
+    assert "Удаление отменено" in capsys.readouterr().out
+    with TestClient(create_app(url),headers=HEADERS) as test_client:
+        assert test_client.get("/api/auth/me").json()["setup_required"]
+        assert test_client.post("/api/auth/register",json=ACCOUNT).status_code==409
+        assert "app.bootstrap" not in test_client.get("/").text
+        assert "Желания, которые ближе" not in test_client.get("/").text
+        assert "Личный вишлист" in test_client.get("/").text
+    monkeypatch.setattr("builtins.input",lambda _: "DELETE")
+    bootstrap.main()
+    assert "Удалено желаний: 1" in capsys.readouterr().out
+    with TestClient(create_app(url),headers=HEADERS) as test_client:
+        assert not test_client.get("/api/auth/me").json()["setup_required"]
+        register(test_client)
+        assert test_client.get("/api/products").json()==[]
+        assert product(test_client,"Новое желание")

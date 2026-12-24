@@ -93,7 +93,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.0.1", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     # Неверный логин и неверный пароль используют одинаковый дорогостоящий хеш.
@@ -126,7 +126,7 @@ def create_app(database_url=None):
     def register(data: RegisterInput, request: Request, response: Response, session: Session = Depends(get_session)):
         limiter.check(request)
         if legacy_ids(session):
-            raise HTTPException(409, "Сначала перенесите существующий вишлист командой python -m app.bootstrap")
+            raise HTTPException(409, "Регистрация временно недоступна. Обратитесь к администратору сервиса.")
         user = create_user(session, data)
         start_session(request, response, session, user)
         return user_output(user)
