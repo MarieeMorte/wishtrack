@@ -20,7 +20,7 @@
       <button id="account-name" class="button nav-button account-profile" type="button" aria-label="Редактировать профиль" hidden></button>
       <button id="tg-nav" class="button telegram-button" type="button" hidden>Telegram</button>
       <button id="login-btn" class="button nav-button" type="button" hidden>Войти</button>
-      <button id="register-btn" class="button gold" type="button" hidden>Регистрация</button>
+      <button id="register-btn" class="button nav-button" type="button" hidden>Регистрация</button>
       <button id="logout-btn" class="button nav-button" type="button" hidden>Выйти</button>
       <button id="theme-toggle" class="button nav-button theme-toggle" type="button" aria-label="Тёмная тема" title="Тёмная тема"><span class="theme-icon" aria-hidden="true">☾</span><span class="theme-label" aria-hidden="true"><span class="theme-destination-dark">Тёмная тема</span><span class="theme-destination-light">Светлая тема</span></span></button>
     </nav>
@@ -76,7 +76,7 @@
           <button type="button" class="tab" id="archive-tab" aria-pressed="false">Архив <span id="archive-count">—</span></button>
         </div>
         <div class="section-head search-row">
-          <label class="search">Поиск <input type="search" id="search" maxlength="150" placeholder="Название или описание"></label>
+          <label class="search">Поиск <input type="search" id="search" name="wishtrack_wish_query" maxlength="150" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Название или описание"></label>
           <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option><option value="priority">По приоритету</option><option value="manual" id="manual-sort">Ручной порядок</option><option value="archived_newest" id="archive-sort" hidden>Недавно исполненные</option></select></label>
         </div>
         <p id="manual-hint" class="manual-hint" hidden></p>
@@ -85,9 +85,9 @@
           <div class="filters">
             <label>Приоритет <select id="priority-filter"><option value="">Любой</option><option value="high">Очень хочу</option><option value="normal">Хочу</option><option value="low">Когда-нибудь</option></select></label>
             <label>Маркетплейс <select id="market-filter"><option value="">Все магазины</option><option>Ozon</option><option>Wildberries</option><option>Яндекс Маркет</option><option>Другой магазин</option></select></label>
-            <label>Лучшая цена от, ₽ <input type="number" id="min-price" min="0" step="0.01" placeholder="0"></label>
-            <label>Лучшая цена до, ₽ <input type="number" id="max-price" min="0" step="0.01" placeholder="Любая"></label>
-            <label class="filter-check"><input type="checkbox" id="stale-filter"> Есть устаревшие цены</label>
+            <label>Лучшая цена от, ₽ <input type="number" id="min-price" min="0" max="9999999999.99" step="0.01" autocomplete="off" inputmode="decimal" placeholder="0"></label>
+            <label>Лучшая цена до, ₽ <input type="number" id="max-price" min="0" max="9999999999.99" step="0.01" autocomplete="off" inputmode="decimal" placeholder="Любая"></label>
+            <label class="freshness-filter">Актуальность цен <select id="stale-filter"><option value="">Любая</option><option value="stale">Есть устаревшие цены</option><option value="fresh">Нет устаревших цен</option></select></label>
             <button type="button" class="button quiet" id="reset-filters">Сбросить фильтры</button>
           </div>
         </details>
@@ -101,7 +101,7 @@
   <footer class="shell footer">Цены указываются вручную. Проверяйте стоимость перед покупкой.</footer>
 
   <dialog id="dialog" aria-labelledby="dialog-title">
-    <form id="form">
+    <form id="form" autocomplete="off">
       <div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" id="close-dialog" type="button" aria-label="Закрыть">×</button></div>
       <div class="dialog-body">
         <div id="fields"></div>
@@ -112,7 +112,7 @@
   </dialog>
 
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
-    <form id="confirm-form">
+    <form id="confirm-form" autocomplete="off">
       <div class="dialog-head"><h2 id="confirm-title">Удалить?</h2><button class="icon-button" id="close-confirm" type="button" aria-label="Закрыть">×</button></div>
       <div class="dialog-body">
         <p id="confirm-message"></p>
@@ -124,7 +124,7 @@
   <dialog id="share-dialog" class="confirm-dialog" aria-labelledby="share-title">
     <div class="dialog-head"><h2 id="share-title">Поделиться желанием</h2><button class="icon-button" id="close-share" type="button" aria-label="Закрыть">×</button></div>
     <div class="dialog-body">
-      <label class="share-label"><span id="share-label-text">Ссылка на товар</span> <input type="url" id="share-link" readonly></label>
+      <label class="share-label"><span id="share-label-text">Ссылка на товар</span> <input type="url" id="share-link" autocomplete="off" readonly></label>
       <p id="share-feedback" role="status" class="share-feedback" hidden></p>
     </div>
     <div class="dialog-actions"><button class="button outline" id="cancel-share" type="button">Закрыть</button><button class="button red" id="copy-share" type="button">Копировать ссылку</button></div>

@@ -129,7 +129,41 @@ def create_app(database_url=None):
 
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
-        return JSONResponse({"detail":[{"loc":e["loc"],"msg":e["msg"],"type":e["type"]} for e in exc.errors()]}, status_code=422)
+        # Не отправляем служебные англоязычные сообщения Pydantic на экран.
+        def message(error):
+            kind = error["type"]
+            field = error["loc"][-1] if error["loc"] else None
+            if field in {"price", "min_price", "max_price", "completed_price"}:
+                if kind == "greater_than":
+                    return "Цена должна быть больше нуля."
+                if kind == "greater_than_equal":
+                    return "Цена не может быть отрицательной."
+                if kind == "decimal_max_places":
+                    return "Укажите не более двух знаков после запятой."
+                if kind in {"decimal_max_digits", "decimal_whole_digits", "less_than_equal", "less_than"}:
+                    return "Цена слишком большая."
+                return "Введите корректную цену."
+            if kind == "value_error":
+                custom = str(error.get("ctx", {}).get("error", ""))
+                if custom and any("А" <= char <= "я" or char in "Ёё" for char in custom):
+                    return custom
+            messages = {
+                "missing": "Заполните обязательные поля.",
+                "string_too_short": "Введённое значение слишком короткое.",
+                "string_too_long": "Введённое значение слишком длинное.",
+                "string_pattern_mismatch": "Проверьте формат введённого значения.",
+                "url_parsing": "Укажите корректную ссылку.",
+                "url_scheme": "Ссылка должна начинаться с http:// или https://.",
+                "url_too_long": "Ссылка слишком длинная.",
+                "literal_error": "Выберите допустимый вариант.",
+                "json_invalid": "Некорректный формат данных.",
+                "greater_than_equal": "Введённое число меньше допустимого.",
+                "greater_than": "Введённое число слишком маленькое.",
+                "less_than_equal": "Введённое число больше допустимого.",
+                "less_than": "Введённое число слишком большое.",
+            }
+            return messages.get(kind, "Проверьте введённые данные.")
+        return JSONResponse({"detail":[{"loc":e["loc"],"msg":message(e),"type":e["type"]} for e in exc.errors()]}, status_code=422)
 
     @app.get("/api/auth/me")
     def me(request: Request, session: Session = Depends(get_session)):
@@ -299,7 +333,7 @@ def create_app(database_url=None):
                      session: Session = Depends(get_session)):
         viewer = current_user(request, session)
         query = q.strip().removeprefix("@").strip().lower()
-        if len(query) < 2:
+        if not query:
             return []
         allowed = ["public", "authenticated"] if viewer else ["public"]
         statement = (select(User).outerjoin(UserListSettings, UserListSettings.user_id == User.id)
@@ -521,6 +555,7 @@ def create_app(database_url=None):
         min_price: Decimal | None = Query(default=None, ge=0, max_digits=12, decimal_places=2),
         max_price: Decimal | None = Query(default=None, ge=0, max_digits=12, decimal_places=2),
         stale_only: bool = False,
+        freshness: Literal["stale", "fresh"] | None = None,
         session: Session = Depends(get_session),
     ):
         if sort not in ("price_asc", "price_desc", "newest", "priority", "archived_newest", "manual"):
@@ -542,7 +577,12 @@ def create_app(database_url=None):
                 continue
             if marketplace and not any(o.marketplace == marketplace for o in p.offers):
                 continue
-            if stale_only and not any(o.is_stale for o in p.offers):
+            # Старый параметр сохраняет прежнюю совместимость; новый
+            # позволяет явно выбрать желания без устаревших предложений.
+            has_stale = any(o.is_stale for o in p.offers)
+            if (freshness == "stale" or (freshness is None and stale_only)) and not has_stale:
+                continue
+            if freshness == "fresh" and has_stale:
                 continue
             if min_price is not None and (p.min_price is None or p.min_price < min_price):
                 continue

@@ -214,10 +214,41 @@ def test_priorities_filter_search_and_total(client):
         record.updated_at=datetime.now(timezone.utc)-timedelta(days=31)
         session.commit()
     assert [p["id"] for p in client.get("/api/products?stale_only=true").json()] == [one["id"]]
+    assert [p["id"] for p in client.get("/api/products?freshness=stale").json()] == [one["id"]]
+    assert [p["id"] for p in client.get("/api/products?freshness=fresh").json()] == [two["id"], no_price["id"]]
+    assert [p["id"] for p in client.get("/api/products?freshness=fresh&min_price=1000").json()] == [two["id"]]
+    assert [p["id"] for p in client.get("/api/products?q=ё").json()] == [one["id"]]
     summary=client.get("/api/summary").json()
     assert summary["active_count"]==3 and summary["priced_count"]==2
     assert summary["offer_count"]==3 and summary["stale_count"]==1
     assert float(summary["total_price"])==1950
+
+
+def test_price_validation_messages_are_russian(client):
+    item=client.post("/api/products",json={"name":"Тест цены",
+        "offers":[{"url":"https://ozon.ru/item/1","price":"100"}]}).json()
+    pid=item["id"];oid=item["offers"][0]["id"]
+    for response in (
+        client.get("/api/products?min_price=-1"),
+        client.get("/api/products?max_price=-1"),
+        client.post(f"/api/products/{pid}/archive",json={"completed_price":-1}),
+    ):
+        assert response.status_code==422
+        assert response.json()["detail"][0]["msg"]=="Цена не может быть отрицательной."
+    for response in (
+        client.post(f"/api/products/{pid}/offers",json={"url":"https://ozon.ru/item/2","price":"-1"}),
+        client.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item/1","price":"0"}),
+        client.post("/api/products",json={"name":"Некорректный","offers":[{"url":"https://ozon.ru/item/3","price":"-1"}]}),
+    ):
+        assert response.status_code==422
+        assert response.json()["detail"][0]["msg"]=="Цена должна быть больше нуля."
+    response=client.get("/api/products?min_price=0.123")
+    assert response.status_code==422
+    assert response.json()["detail"][0]["msg"]=="Укажите не более двух знаков после запятой."
+    assert client.get("/api/products?min_price=0").status_code==200
+    current=client.get(f"/api/products/{pid}").json()
+    assert current["archived_at"] is None and len(current["offers"])==1
+    assert float(current["offers"][0]["price"])==100
 
 
 def test_archive_restore_and_shared_page(client):
@@ -974,7 +1005,10 @@ def test_user_search_visibility_case_and_literal_wildcards(client):
     assert results(reader,"search_",limit=1,offset=1)==["search_beta"]
     assert results(reader,"search%",limit=50)==[]
     assert results(guest,"_a")==["search_alpha"]  # underscore literal
-    assert results(guest,"a")==[] and results(guest,"")==[]
+    assert results(guest,"a")==["dasha","reader_search","search_alpha"]
+    assert results(guest,"С")==["search_alpha"]
+    assert results(reader,"@a")==["dasha","search_alpha","search_beta"]
+    assert results(guest,"")==[] and results(guest,"@")==[]
     assert "birthday" not in str(guest.get(path,params={"q":"dasha"}).json())
     friends[0].put("/api/auth/profile",json={"username":"new_search","display_name":"Новый профиль"}).raise_for_status()
     assert results(guest,"search_alpha")==[] and results(guest,"новый")==["new_search"]

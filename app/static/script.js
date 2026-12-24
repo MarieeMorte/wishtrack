@@ -35,6 +35,7 @@ function recoveryNotice(message, replacePage=false){
 // а не ищем их снова после каждого асинхронного запроса.
 const shellNodes = new Map(REQUIRED_IDS.map(id=>[id,document.getElementById(id)]));
 const missing=REQUIRED_IDS.filter(id=>!shellNodes.get(id));
+if(shellNodes.get("stale-filter") && shellNodes.get("stale-filter").tagName!=="SELECT")missing.push("stale-filter (тип элемента)");
 if(missing.length){
   console.warn("WishTrack: несовместимая версия страницы, отсутствуют элементы",missing);
   if(!recoveryAttempt){freshPage();}
@@ -192,17 +193,58 @@ window.addEventListener("unhandledrejection",event=>{
   if(ensureActivePage())recoveryNotice(userMessage(event.reason));
 });
 
+function priceValidation(input){
+  input.setCustomValidity("");
+  let message="";
+  if(input.validity.badInput)message="Введи корректную цену.";
+  else if(input.validity.valueMissing)message="Укажи цену.";
+  else if(input.validity.rangeUnderflow)message=input.min==="0"?"Цена не может быть отрицательной.":"Цена должна быть больше нуля (от 0,01 ₽).";
+  else if(input.validity.rangeOverflow)message="Цена слишком большая.";
+  else if(input.validity.stepMismatch)message="Введи не более двух знаков после запятой.";
+  input.setCustomValidity(message);
+  return message;
+}
+function configurePrice(input){
+  input.max="9999999999.99";
+  input.inputMode="decimal";
+  let shownMessage="";
+  function update(){
+    const message=priceValidation(input);
+    if(shownMessage&&dialog.open&&form.contains(input)&&$("form-error").textContent===shownMessage){
+      formError(message);
+      shownMessage=message;
+    }
+  }
+  input.addEventListener("input",update);
+  input.addEventListener("change",update);
+  input.addEventListener("invalid",event=>{
+    const message=priceValidation(input);
+    if(message&&dialog.open&&form.contains(input)){
+      event.preventDefault();
+      shownMessage=message;
+      formError(message);
+      input.focus();
+    }
+  });
+  priceValidation(input);
+}
+
 function field({label, name, value, type, multiline, required, maxLength, placeholder, step, min}) {
   const wrapper = el("label", "", label);
   const input = document.createElement(multiline ? "textarea" : "input");
   if (name) input.name = name;
   if (!multiline) input.type = type || "text";
+  // Не заполняем поисковые поля и данные товаров из истории браузера.
+  // В authForm явно разрешаем менеджеру паролей нужные поля.
+  input.autocomplete="off";
+  if(type==="search"||type==="url"){input.spellcheck=false;input.autocapitalize="off";}
   input.value = value ?? "";
   input.required = Boolean(required);
   if (maxLength) input.maxLength = maxLength;
   if (placeholder) input.placeholder = placeholder;
   if (step) input.step = step;
   if (min !== undefined) input.min = min;
+  if(type==="number"&&min!==undefined)configurePrice(input);
   wrapper.append(input);
   return {wrapper, input};
 }
@@ -383,6 +425,7 @@ function offerEditor() {
 function beginForm(title, nodes, onSave, onPasteImage = null, saveLabel = "Сохранить", authStyle = false) {
   if(!ensureActivePage())return;
   dialog.classList.toggle("auth-dialog", authStyle);
+  form.autocomplete=authStyle?"on":"off";
   $("dialog-title").textContent = title;
   $("save").textContent = saveLabel;
   $("fields").replaceChildren(...nodes);
@@ -394,8 +437,8 @@ function beginForm(title, nodes, onSave, onPasteImage = null, saveLabel = "Со�
 }
 
 function productForm(product) {
-  const name = field({label:"Название",name:"name",value:product?.name,required:true,maxLength:150,placeholder:"Например, беспроводные наушники"});
-  const description = field({label:"Описание (необязательно)",name:"description",value:product?.description,multiline:true,maxLength:2000});
+  const name = field({label:"Название",name:"wishtrack_wish_title",value:product?.name,required:true,maxLength:150,placeholder:"Например, беспроводные наушники"});
+  const description = field({label:"Описание (необязательно)",name:"wishtrack_wish_description",value:product?.description,multiline:true,maxLength:2000});
   const priority = el("label","","Приоритет");
   const prioritySelect = document.createElement("select");
   for (const [value,label] of Object.entries(priorityNames)) {
@@ -422,8 +465,8 @@ function productForm(product) {
 }
 
 function offerForm(product, offer) {
-  const url = field({label:"Ссылка на товар",name:"url",type:"url",value:offer?.url,required:true,maxLength:2083,placeholder:"https://..."});
-  const price = field({label:"Цена, ₽",name:"price",type:"number",value:offer?.price,required:true,step:"0.01",min:"0.01"});
+  const url = field({label:"Ссылка на товар",name:"wishtrack_offer_url",type:"url",value:offer?.url,required:true,maxLength:2083,placeholder:"https://..."});
+  const price = field({label:"Цена, ₽",name:"wishtrack_offer_price",type:"number",value:offer?.price,required:true,step:"0.01",min:"0.01"});
   beginForm(offer ? "Редактировать предложение" : "Добавить предложение",
     [url.wrapper,price.wrapper], async () => {
       await api(offer ? "/offers/" + offer.id : "/products/" + product.id + "/offers", offer ? "PUT" : "POST", {url:url.input.value,price:price.input.value});
@@ -748,7 +791,7 @@ async function loadComments(product,panel){
 }
 
 function copiedLink(id){
-  const link=el("a","button outline copied-link","✓ В моём вишлисте");
+  const link=el("a","button action-secondary copied-link","✓ В моём вишлисте");
   link.href="/wish/"+id;
   link.title="Открыть добавленное желание";
   link.setAttribute("aria-label","Открыть добавленное желание в моём вишлисте");
@@ -765,7 +808,7 @@ function copyAction(product){
       control.replaceWith(link);
       link.focus();
     }
-  },"gold copy-action");
+  },"action-primary copy-action");
   control.title=user?"Создать независимую копию желания в своём вишлисте":"Войди, чтобы добавить желание к себе";
   return control;
 }
@@ -785,13 +828,12 @@ function renderProduct(product) {
       (product.completed_price!==null?" · Покупка: "+money(product.completed_price):"")));
   }
   const controls = el("div", "product-controls");
-  if(product.can_edit_offers) controls.append(button("＋ Предложение", () => offerForm(product), "red"));
+  if(product.can_edit_offers) controls.append(button("＋ Предложение", () => offerForm(product), product.can_manage?"action-primary":"action-secondary"));
   if(product.can_manage) controls.append(
-    button("Изменить", () => productForm(product), "quiet"),
-    archived?button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"outline"):button("Исполнено",()=>archiveForm(product),"outline"),
-    button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "quiet danger"),
+    button("Изменить", () => productForm(product), "action-secondary"),
+    archived?button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"action-primary"):button("Исполнено",()=>archiveForm(product),"action-secondary"),
   );
-  if(product.can_share) controls.append(button("Поделиться",()=>shareProduct(product),"share-button"));
+  if(product.can_share) controls.append(button("Поделиться",()=>shareProduct(product),"action-secondary"));
   if(!archived&&!product.can_manage&&(product.can_copy||!user))controls.append(copyAction(product));
   if(product.reservation_status==="free") controls.append(button("Тайно зарезервировать",()=>{
     beginForm("Тайное резервирование",[
@@ -799,16 +841,18 @@ function renderProduct(product) {
       el("p","upload-help","Владелец не увидит ни резерв, ни твоё имя. Другие авторизованные посетители увидят, что подарок уже занят. Это не покупка и не оплата."),
       el("p","upload-help","Снять резерв можно в любой момент в разделе «Мои резервы».")
     ],async()=>{await api("/products/"+product.id+"/reserve","POST");},null,"Зарезервировать");
-  },"outline reserve-button"));
-  if(product.reservation_status==="mine") controls.append(button("Снять мой резерв",async()=>{await api("/products/"+product.id+"/reserve","DELETE");await load();},"outline reserve-button"));
+  },"action-secondary reserve-button"));
+  if(product.reservation_status==="mine") controls.append(button("Снять мой резерв",async()=>{await api("/products/"+product.id+"/reserve","DELETE");await load();},"action-secondary reserve-button"));
   if(product.reservation_status==="reserved") info.append(el("p","reserved-label","Подарок уже зарезервирован"));
   if(product.reservation_status==="mine") info.append(el("p","reserved-label","Твой тайный резерв"));
-  if(!user && !product.can_manage && !archived) controls.append(button("Войти, чтобы зарезервировать",()=>authForm(false),"quiet"));
+  if(!user && !product.can_manage && !archived) controls.append(button("Войти, чтобы зарезервировать",()=>authForm(false),"action-secondary"));
   if(!product.can_edit_offers && !archived && !user) info.append(el("p","upload-help","Для редактирования предложений требуется вход."));
 
-  const commentsToggle=el("button","button outline","Комментарии ("+product.comment_count+")");
+  const commentsToggle=el("button","button action-secondary","Комментарии ("+product.comment_count+")");
   commentsToggle.type="button";commentsToggle.setAttribute("aria-controls","comments-"+product.id);
   controls.append(commentsToggle);
+  if(product.can_manage) controls.append(
+    button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "action-danger"));
   info.append(controls);
   const priceArea = el("div","price-area");
   const priceBlock = el("div");
@@ -888,7 +932,7 @@ function renderSummary(summary) {
   $("priced-caption").textContent="По лучшим ценам · "+summary.priced_count+" из "+summary.active_count+" товаров с ценой";
 }
 function hasFilters() {
-  return $("search").value.trim()||$("priority-filter").value||$("market-filter").value||$("min-price").value||$("max-price").value||$("stale-filter").checked;
+  return $("search").value.trim()||$("priority-filter").value||$("market-filter").value||$("min-price").value||$("max-price").value||$("stale-filter").value;
 }
 function manualMode(){
   return ownsList&&!detailId&&view==="active"&&$("sort").value==="manual"&&!hasFilters();
@@ -988,7 +1032,8 @@ function render(products) {
 }
 function resetFilters() {
   for(const id of ["search","priority-filter","market-filter","min-price","max-price"])$(id).value="";
-  $("stale-filter").checked=false;
+  $("stale-filter").value="";
+  for(const id of ["min-price","max-price"])priceValidation($(id));
   load();
 }
 function switchView(next) {
@@ -1005,14 +1050,20 @@ function switchView(next) {
 }
 function filtersQuery(){
   const query=new URLSearchParams({status:view,sort:$("sort").value});
-  for(const [id,name] of [["search","q"],["priority-filter","priority"],["market-filter","marketplace"],["min-price","min_price"],["max-price","max_price"]]){
+  for(const [id,name] of [["search","q"],["priority-filter","priority"],["market-filter","marketplace"],["min-price","min_price"],["max-price","max_price"],["stale-filter","freshness"]]){
     const value=$(id).value.trim();
     if(value)query.set(name,value);
   }
-  if($("stale-filter").checked)query.set("stale_only","true");
-  const count=["priority-filter","market-filter","min-price","max-price"].filter(id=>$(id).value!=="").length+Number($("stale-filter").checked);
+  const count=["priority-filter","market-filter","min-price","max-price","stale-filter"].filter(id=>$(id).value!=="").length;
   $("filter-count").hidden=!count;
   $("filter-count").textContent=count;
+  for(const id of ["min-price","max-price"]){
+    const message=priceValidation($(id));
+    if(message)throw new UserFacingError(message);
+  }
+  const min=$("min-price"),max=$("max-price");
+  if(min.value!==""&&max.value!==""&&min.valueAsNumber>max.valueAsNumber)
+    throw new UserFacingError("Минимальная цена не может быть выше максимальной.");
   return query;
 }
 function syncSubscriptionButtons(){
@@ -1075,7 +1126,7 @@ async function load() {
     }
   }
 }
-function scheduleLoad(){clearTimeout(searchTimer);searchTimer=setTimeout(load,220);}
+function scheduleLoad(){++loadId;clearTimeout(searchTimer);searchTimer=setTimeout(load,220);}
 if(detailId){
   $("hero").hidden=true;$("list-controls").hidden=true;$("shared-header").hidden=false;
   expanded.add(detailId);
@@ -1084,6 +1135,7 @@ if(detailId){
   $("active-tab").addEventListener("click",()=>switchView("active"));
   $("archive-tab").addEventListener("click",()=>switchView("archived"));
   $("reset-filters").addEventListener("click",resetFilters);
+  for(const id of ["min-price","max-price"])configurePrice($(id));
   for(const id of ["search","min-price","max-price"])$(id).addEventListener("input",scheduleLoad);
   for(const id of ["priority-filter","market-filter","stale-filter"])$(id).addEventListener("change",load);
   $("sort").addEventListener("change",()=>{
@@ -1099,6 +1151,7 @@ function authForm(register) {
   username.input.autocomplete="username";
   if(register){username.input.pattern="[A-Za-z0-9_]{3,32}";username.input.title="От 3 до 32 латинских букв, цифр или подчёркиваний";}
   const name=field({label:"Имя",required:true,maxLength:80,placeholder:"Дарья"});
+  if(register)name.input.autocomplete="name";
   const pass=field({label:register?"Пароль (от 10 символов)":"Пароль",type:"password",required:true,maxLength:128});
   pass.input.autocomplete=register?"new-password":"current-password";
   if(register)pass.input.minLength=10;
@@ -1243,7 +1296,7 @@ function profileForm(){
   const name=field({label:"Имя",value:user.display_name,required:true,maxLength:80});
   const username=field({label:"Логин",value:user.username,required:true,maxLength:32});
   username.input.pattern="[A-Za-z0-9_]{3,32}";
-  username.input.autocomplete="username";
+  username.input.autocomplete="off";
   const bio=field({label:"О себе",value:user.bio,multiline:true,maxLength:500,placeholder:"Например, люблю книги и необычные подарки"});
   const birthday=field({label:"Дата рождения (необязательно)",value:user.birthday,type:"date",min:"1900-01-01"});
   const today=new Date();birthday.input.max=[today.getFullYear(),String(today.getMonth()+1).padStart(2,"0"),String(today.getDate()).padStart(2,"0")].join("-");
@@ -1413,8 +1466,8 @@ async function reservationsPanel(){
   showPanel("Мои резервы",[el("p","upload-help","Эти записи видишь только ты. Владельцам вишлистов резервы не показываются."),error,list]);
 }
 function userSearchPanel(){
-  const query=field({label:"Имя или логин",type:"search",maxLength:80,placeholder:"Например, Дарья или @dasha"});
-  const status=el("p","upload-help","Введи не менее двух символов.");status.setAttribute("aria-live","polite");
+  const query=field({label:"Имя или логин",name:"wishtrack_people_query",type:"search",maxLength:80,placeholder:"Например, Дарья или @dasha"});
+  const status=el("p","upload-help","Введи имя или логин.");status.setAttribute("aria-live","polite");
   const list=el("div","activity-list user-results");
   let serial=0,timer,offset=0;
   let more=button("Показать ещё",()=>search(true),"outline");more.hidden=true;
@@ -1423,7 +1476,7 @@ function userSearchPanel(){
     const value=query.input.value.trim(),id=++serial;
     if(!append){offset=0;list.replaceChildren();}
     more.hidden=true;
-    if(value.replace(/^@/,"").trim().length<2){status.textContent="Введи не менее двух символов.";return;}
+    if(!value.replace(/^@/,"").trim()){status.textContent="Введи имя или логин.";return;}
     status.textContent="Поиск…";
     try{
       const params=new URLSearchParams({q:value,limit:"20",offset:String(offset)});
@@ -1443,7 +1496,7 @@ function userSearchPanel(){
   }
   query.input.addEventListener("input",()=>{
     clearTimeout(timer);serial++;offset=0;list.replaceChildren();more.hidden=true;
-    status.textContent=query.input.value.trim().length<2?"Введи не менее двух символов.":"Поиск…";
+    status.textContent=!query.input.value.trim().replace(/^@/,"").trim()?"Введи имя или логин.":"Поиск…";
     timer=setTimeout(()=>{if(active())search();},200);
   });
   showPanel("Найти пользователей",[query.wrapper,status,list,more]);
@@ -1501,7 +1554,9 @@ $("theme-toggle").addEventListener("click",()=>{
 function wireAccount(){
   $("account-nav").hidden=false;
   $("login-btn").hidden=!!user;$("register-btn").hidden=!!user||setupRequired;
-  $("tg-nav").hidden=!!user||!telegramEnabled||setupRequired;
+  // На стартовой странице Telegram уже есть в основном блоке.
+  // На чужом вишлисте или отдельном желании оставляем вход в шапке.
+  $("tg-nav").hidden=!!user||!telegramEnabled||setupRequired||(!detailId&&!profileUsername);
   $("tg-welcome").hidden=!!user||!telegramEnabled||setupRequired;
   if(telegramEnabled&&!setupRequired)$("welcome-login").className="button nav-button";
   for(const id of ["tg-nav","tg-welcome"])$(id).addEventListener("click",()=>startTelegram("login"));
