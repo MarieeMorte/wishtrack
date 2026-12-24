@@ -483,7 +483,7 @@ def test_discard_legacy_cli_allows_fresh_registration(tmp_path, monkeypatch, cap
         assert test_client.post("/api/auth/register",json=ACCOUNT).status_code==409
         assert "app.bootstrap" not in test_client.get("/").text
         assert "Желания, которые ближе" not in test_client.get("/").text
-        assert "Личный вишлист" in test_client.get("/").text
+        assert "Пространство твоих желаний" in test_client.get("/").text
     monkeypatch.setattr("builtins.input",lambda _: "DELETE")
     bootstrap.main()
     assert "Удалено желаний: 1" in capsys.readouterr().out
