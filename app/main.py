@@ -29,7 +29,7 @@ from .auth import (AuthLimiter, current_user, require_user, start_session, end_s
                    create_user, legacy_ids, resolve_owner, product_owner, access_product,
                    output_product, is_owner, is_archived, record_activity, user_output,
                    hash_password, verify_password, SAFE_METHODS, clear_session_cookie, can_view_wishlist, wishlist_visibility, avatar_url)
-from .backup import owned_products, export_list, import_list, BackupFile, MAX_BACKUP
+from .backup import owned_products, export_list, MAX_BACKUP
 from .telegram_auth import (TelegramStartInput, TelegramRequestInput, SetPasswordInput,
                             bot_username, account_telegram, NO_PASSWORD, begin_challenge,
                             challenge_status, cancel_challenge, finish_challenge, clear_browser_cookie)
@@ -397,31 +397,10 @@ def create_app(database_url=None):
         try:
             body = export_list(session,user).model_dump_json()
         except ValidationError:
-            raise HTTPException(413,"Вишлист превышает лимит формата резервной копии") from None
+            raise HTTPException(413,"Вишлист превышает лимит формата экспорта") from None
         if len(body.encode("utf-8")) > MAX_BACKUP:
-            raise HTTPException(413,"Вишлист превышает лимит копии 50 МБ")
-        return Response(body, media_type="application/json", headers={"Content-Disposition":"attachment; filename=wishtrack-backup.json"})
-
-    @app.post("/api/import", status_code=201)
-    async def import_backup(request: Request, session: Session = Depends(get_session)):
-        user = require_user(request, session)
-        body = bytearray()
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > MAX_BACKUP:
-                raise HTTPException(413,"Файл больше 50 МБ")
-        try:
-            backup = BackupFile.model_validate_json(body)
-        except ValidationError:
-            raise HTTPException(422,"Некорректный формат резервной копии WishTrack") from None
-        try:
-            count = import_list(session,user,backup)
-            record_activity(session,user,user,"import","Импорт",f"Добавлено желаний: {count}")
-            session.commit()
-        except IntegrityError:
-            session.rollback()
-            raise HTTPException(422,"Некорректные повторяющиеся записи в резервной копии") from None
-        return {"imported":count}
+            raise HTTPException(413,"Размер экспорта превышает 50 МБ")
+        return Response(body, media_type="application/json", headers={"Content-Disposition":"attachment; filename=wishtrack-export.json"})
 
     @app.get("/api/reservations")
     def my_reservations(request: Request, session: Session = Depends(get_session)):

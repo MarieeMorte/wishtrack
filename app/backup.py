@@ -1,16 +1,13 @@
-"""Версионированный перенос своего вишлиста. Импорт добавляет товары, не стирая существующие."""
+"""Версионированный JSON-экспорт своего вишлиста."""
 from base64 import b64encode
 from datetime import datetime
-from decimal import Decimal
 from typing import Literal
-from uuid import uuid4
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from .models import Product, ProductOwner, ProductImage, ProductPreferences, Offer, PricePoint, ProductOrder
-from .schemas import ProductCreateInput, OfferInput, ArchiveInput, aware, marketplace_for
-from .images import decode_image
+from .models import Product, ProductOwner, PricePoint
+from .schemas import ProductCreateInput, OfferInput, ArchiveInput, aware
 
 MAX_BACKUP = 50 * 1024 * 1024
 
@@ -66,52 +63,3 @@ def export_list(session, user):
         ))
     return BackupFile(format="wishtrack",version=1,products=products)
 
-
-def import_list(session, user, backup):
-    from fastapi import HTTPException
-    # Порядок массива в JSON соответствует ручному порядку. Новые желания идут после прежних.
-    existing = sorted((p for p in owned_products(session, user)
-                       if not (p.preferences and p.preferences.archived_at)), key=manual_key)
-    for position, product in enumerate(existing):
-        if product.manual_order:
-            product.manual_order.position = position
-        else:
-            product.manual_order = ProductOrder(position=position)
-    next_position = len(existing)
-    for item in backup.products:
-        if len({o.id for o in item.offers}) != len(item.offers):
-            raise HTTPException(422, "Повторяющиеся идентификаторы предложений в файле")
-        product = Product(name=item.name, description=item.description, created_at=aware(item.created_at),
-                          preferences=ProductPreferences(priority=item.priority, archived_at=item.archived_at,
-                            completed_price=item.completed_price if item.archived_at else None))
-        if not item.archived_at:
-            product.manual_order = ProductOrder(position=next_position)
-            next_position += 1
-        if item.image_data:
-            product.image = ProductImage(data=decode_image(item.image_data), revision=uuid4().hex)
-        product.offers = [Offer(url=str(o.url), marketplace=marketplace_for(str(o.url)), price=o.price,
-                               updated_at=aware(o.updated_at)) for o in item.offers]
-        session.add(product)
-        session.flush()
-        session.add(ProductOwner(product_id=product.id, user_id=user.id))
-        mapping = {old.id: new.id for old,new in zip(item.offers, product.offers)}
-        recorded = set()
-        missing = {}
-        for point in item.history:
-            # Старые удалённые предложения получают уникальные отрицательные номера в пределах товара.
-            old_id = point.offer_id
-            if old_id in mapping:
-                offer_id = mapping[old_id]
-                recorded.add(offer_id)
-            else:
-                if old_id not in missing:
-                    missing[old_id] = -(len(missing)+1)
-                offer_id = missing[old_id]
-            session.add(PricePoint(product_id=product.id, offer_id=offer_id, url=str(point.url),
-                marketplace=marketplace_for(str(point.url)), price=point.price,
-                recorded_at=aware(point.recorded_at),kind=point.kind))
-        for o in product.offers:
-            if o.id not in recorded:
-                from .history import price_point
-                session.add(price_point(o,"baseline"))
-    return len(backup.products)

@@ -2,7 +2,7 @@
 "use strict";
 
 // Проверяем согласованность разметки и скрипта ДО обращения к элементам.
-const REQUIRED_IDS = ["account-nav", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-local", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
+const REQUIRED_IDS = ["account-nav", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
 const refreshParameter = "_wt_refresh";
 const recoveryAttempt = new URL(location.href).searchParams.has(refreshParameter);
 const revision = document.querySelector('meta[name="wishtrack-ui"]')?.content
@@ -507,7 +507,6 @@ function openShare(path,title,label) {
   const url = new URL(path, location.origin);
   $("share-link").value = url.href;
   $("share-feedback").hidden = true;
-  $("share-local").hidden = !["localhost","127.0.0.1","[::1]","0.0.0.0"].includes(url.hostname);
   shareDialog.showModal();
   $("share-link").focus();
   $("share-link").select();
@@ -1272,24 +1271,21 @@ function settingsForm() {
   const profileSummary=el("div","settings-profile");
   profileSummary.append(avatarPicture(user),el("p","profile-summary",user.display_name+" · @"+user.username));
   profileBlock.append(el("h3","","Профиль"),profileSummary,button("Редактировать профиль",profileForm,"outline"));
-  const visibilityLabel=el("label","","Кто может видеть вишлист");
+  const visibilityLabel=el("label","","Кто видит вишлист");
   const visibility=document.createElement("select");
-  for(const [value,title] of [["public","Все посетители"],["authenticated","Только авторизованные посетители"],["private","Только я"]]){
+  for(const [value,title] of [["public","Все"],["authenticated","Только с аккаунтом"],["private","Только я"]]){
     const option=el("option","",title);option.value=value;visibility.append(option);
   }
   visibility.value=user.visibility||"public";visibilityLabel.append(visibility);
-  const visibilityHint=el("p","upload-help");
-  function visibilityHelp(){
-    visibilityHint.textContent=visibility.value==="private"?"Список, профиль, фото и отдельные желания закрыты и не появляются в поиске.":visibility.value==="authenticated"?"Открыть и найти список или профиль можно только после входа.":"Список и профиль доступны всем, в том числе через поиск пользователей.";
-  }
-  visibility.addEventListener("change",visibilityHelp);visibilityHelp();
-  const label=el("label","setting-option");
+  const label=el("label","setting-option access-offers");
   const check=document.createElement("input");check.type="checkbox";check.checked=user.require_login_for_offers;
-  const text=el("div");text.append(el("strong","","Только авторизованные посетители"),el("p","upload-help","Если включено, только вошедшие в аккаунт посетители смогут добавлять, менять, подтверждать или удалять предложения. На публичность списка это не влияет."));
-  label.append(check,text);
-  const accessBlock=el("section","telegram-settings");
-  accessBlock.append(el("h3","","Доступ к вишлисту"),visibilityLabel,visibilityHint,label,
-    el("p","upload-help","Комментарии могут оставлять только авторизованные пользователи."));
+  label.append(check,el("span","","Предложения могут менять только авторизованные посетители"));
+  // При закрытом доступе или обязательном входе гости не могут менять
+  // предложения независимо от этой настройки. Сохраняем её для публичного режима.
+  function syncAccessOptions(){label.hidden=visibility.value!=="public";}
+  visibility.addEventListener("change",syncAccessOptions);syncAccessOptions();
+  const accessBlock=el("section","telegram-settings access-settings");
+  accessBlock.append(el("h3","","Доступ к вишлисту"),visibilityLabel,label);
   const nodes=[profileBlock,accessBlock];
   if(telegramEnabled || telegramLinked){
     const block=el("section","telegram-settings");
@@ -1315,7 +1311,7 @@ function deleteAccountForm(){
   confirmation.input.spellcheck=false;
   beginForm("Удалить аккаунт?",[
     el("p","account-delete-warning","Это действие нельзя отменить. Будут удалены твой вишлист, предложения, цены, изображения, архив, комментарии, журнал действий и резервы. Все сеансы завершатся, а Telegram будет отвязан."),
-    el("p","upload-help","При необходимости сначала сохрани резервную копию через «Экспорт и импорт». После удаления можно зарегистрироваться заново."),
+    el("p","upload-help","При необходимости сначала скачай свой вишлист через «Экспорт». После удаления можно зарегистрироваться заново."),
     confirmation.wrapper
   ],async()=>{
     if(confirmation.input.value!==user.username)throw new UserFacingError("Введи свой логин точно, без @");
@@ -1355,23 +1351,18 @@ async function activityPanel(){
   await next();showPanel("История действий",[list,more]);
 }
 async function downloadBackup(){
-  const response=await fetch("/api/export");
+  assertActivePage();
+  const response=await fetch("/api/export",{cache:"no-store"});
   if(!response.ok){const body=await response.json().catch(()=>({}));throw new UserFacingError(body.detail||"Не удалось экспортировать");}
-  const link=document.createElement("a");const url=URL.createObjectURL(await response.blob());
-  link.href=url;link.download="wishtrack-backup.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  const blob=await response.blob();assertActivePage();
+  const link=document.createElement("a");const url=URL.createObjectURL(blob);
+  link.href=url;link.download="wishtrack-export.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
 function backupPanel(){
-  const input=document.createElement("input");input.type="file";input.accept=".json,application/json";
-  const result=el("p","backup-result");
-  const upload=button("Импортировать",async()=>{
-    result.textContent="";
-    if(!input.files.length){result.textContent="Выберите JSON-файл WishTrack.";return;}
-    const file=input.files[0];if(file.size>50*1024*1024){result.textContent="Файл больше 50 МБ.";return;}
-    const response=await fetch("/api/import",{method:"POST",headers:{"X-WishTrack-Request":"1","Content-Type":"application/json"},body:file});
-    const body=await response.json();if(!response.ok){result.textContent=body.detail||"Не удалось импортировать";return;}
-    result.textContent="Добавлено желаний: "+body.imported;input.value="";await load();
-  },"red");
-  showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, ручной порядок, архив и историю цен. Аккаунты, данные профиля, подписки, комментарии, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
+  showPanel("Экспорт вишлиста",[
+    el("p","","Скачай желания, изображения, предложения, архив и историю цен в JSON-файле."),
+    button("Скачать JSON",downloadBackup,"violet")
+  ]);
 }
 async function subscriptionsPanel(){
   const rows=await api("/subscriptions"),list=el("div","activity-list");
@@ -1465,7 +1456,15 @@ function syncAccountProfile(){
 }
 function syncTheme(){
   const dark=document.documentElement.dataset.theme==="dark";
-  $("theme-toggle").replaceChildren(el("span","theme-icon",dark?"☀︎":"☾"),el("span","theme-label",dark?"Светлая тема":"Тёмная тема"));
+  const toggle=$("theme-toggle");
+  // Старый HTML, открытый по закладке, тоже получает стабильную разметку.
+  if(!toggle.querySelector(".theme-icon")||!toggle.querySelector(".theme-label .theme-destination-light")){
+    const icon=el("span","theme-icon");icon.setAttribute("aria-hidden","true");
+    const label=el("span","theme-label");label.setAttribute("aria-hidden","true");
+    label.append(el("span","theme-destination-dark","Тёмная тема"),el("span","theme-destination-light","Светлая тема"));
+    toggle.replaceChildren(icon,label);
+  }
+  toggle.querySelector(".theme-icon").textContent=dark?"☀︎":"☾";
   $("theme-toggle").setAttribute("aria-label",dark?"Светлая тема":"Тёмная тема");
   $("theme-toggle").title=dark?"Светлая тема":"Тёмная тема";
   $("theme-toggle").setAttribute("aria-pressed",String(dark));

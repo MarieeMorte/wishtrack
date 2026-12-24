@@ -31,7 +31,7 @@ def seed_known_prices(engine) -> None:
              "url": row.url, "price": row.price, "recorded_at": row.updated_at, "kind": "baseline"}
             for row in rows
         ]
-        # PostgreSQL/SQLite: повторный запуск или параллельный импорт не дублирует снимок.
+        # PostgreSQL/SQLite: повторный или параллельный запуск не дублирует снимок.
         insert = pg_insert if engine.dialect.name == "postgresql" else sqlite_insert
         session.execute(insert(PricePoint).on_conflict_do_nothing(
             index_elements=["product_id", "offer_id", "recorded_at", "kind"]

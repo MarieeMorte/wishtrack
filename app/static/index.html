@@ -22,7 +22,7 @@
       <button id="login-btn" class="button nav-button" type="button" hidden>Войти</button>
       <button id="register-btn" class="button gold" type="button" hidden>Регистрация</button>
       <button id="logout-btn" class="button nav-button" type="button" hidden>Выйти</button>
-      <button id="theme-toggle" class="button nav-button theme-toggle" type="button" aria-label="Тёмная тема" title="Тёмная тема">☾ <span>Тёмная тема</span></button>
+      <button id="theme-toggle" class="button nav-button theme-toggle" type="button" aria-label="Тёмная тема" title="Тёмная тема"><span class="theme-icon" aria-hidden="true">☾</span><span class="theme-label" aria-hidden="true"><span class="theme-destination-dark">Тёмная тема</span><span class="theme-destination-light">Светлая тема</span></span></button>
     </nav>
   </div></header>
   <main class="shell">
@@ -67,7 +67,7 @@
       <button id="settings-btn" class="button outline">Настройки</button>
       <button id="stats-btn" class="button outline">Статистика</button>
       <button id="activity-btn" class="button outline">История действий</button>
-      <button id="backup-btn" class="button outline">Экспорт и импорт</button>
+      <button id="backup-btn" class="button outline">Экспорт</button>
     </nav>
     <section class="catalog" aria-label="Товары">
       <div id="list-controls">
@@ -125,7 +125,6 @@
     <div class="dialog-head"><h2 id="share-title">Поделиться желанием</h2><button class="icon-button" id="close-share" type="button" aria-label="Закрыть">×</button></div>
     <div class="dialog-body">
       <label class="share-label"><span id="share-label-text">Ссылка на товар</span> <input type="url" id="share-link" readonly></label>
-      <p class="upload-help" id="share-local" hidden>Локальная ссылка откроется только на этом компьютере. После публикации сервиса используй его публичный адрес.</p>
       <p id="share-feedback" role="status" class="share-feedback" hidden></p>
     </div>
     <div class="dialog-actions"><button class="button outline" id="cancel-share" type="button">Закрыть</button><button class="button red" id="copy-share" type="button">Копировать ссылку</button></div>

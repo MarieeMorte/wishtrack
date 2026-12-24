@@ -400,7 +400,7 @@ def test_gift_reservations_hidden_and_exclusive(client):
     assert second.get(endpoint).json()["reservation_status"]=="free"
 
 
-def test_backup_and_stats_integrity(client):
+def test_export_and_stats_integrity(client):
     item=client.post("/api/products",json={"name":"Фото","priority":"high","image_data":make_image_data(),
         "offers":[{"url":"https://ozon.ru/item","price":700},{"url":"https://wildberries.ru/item","price":800}]}).json()
     pid=item["id"];oid=item["offers"][0]["id"]
@@ -410,19 +410,28 @@ def test_backup_and_stats_integrity(client):
     product(client,"Новое желание")
     stats=client.get("/api/stats").json()
     assert stats["completed"]==1 and stats["active"]==1 and stats["spent"]=="600.00"
-    backup=client.get("/api/export").json()
+    response=client.get("/api/export")
+    assert response.status_code==200
+    assert response.headers["content-disposition"]=="attachment; filename=wishtrack-export.json"
+    backup=response.json()
     assert len(backup["products"])==2 and backup["version"]==1
     assert "password" not in str(backup) and "owner_id" not in str(backup)
+    exported=next(p for p in backup["products"] if p["name"]=="Фото")
+    assert exported["priority"]=="high" and exported["archived_at"] is not None
+    assert float(exported["completed_price"])==600
+    assert exported["image_data"].startswith("data:image/webp;base64,")
+    assert len(exported["offers"])==1 and float(exported["offers"][0]["price"])==800
+    assert len(exported["history"])==3
+    assert len([p for p in exported["history"] if p["offer_id"]==oid])==2
+    guest=TestClient(client.app,headers=HEADERS)
+    assert guest.get("/api/export").status_code==401
     other=visitor(client,"backupuser")
-    assert other.post("/api/import",json={"version":999}).status_code==422
+    assert other.get("/api/export").json()["products"]==[]
+    # Импорт удалён на сервере, а не только скрыт в интерфейсе.
+    assert "/api/import" not in client.get("/openapi.json").json()["paths"]
+    assert other.post("/api/import",json=backup).status_code==404
+    assert client.post("/api/import",json=backup).status_code==404
     assert other.get("/api/products?status=all").json()==[]
-    assert other.post("/api/import",json=backup).json()=={"imported":2}
-    restored=other.get("/api/products?status=archived").json()[0]
-    assert restored["name"]=="Фото" and restored["id"]!=pid and restored["priority"]=="high"
-    assert float(restored["completed_price"])==600
-    assert other.get(restored["image_url"]).status_code==200
-    history=other.get(f"/api/products/{restored['id']}/history").json()
-    assert len(history)==3 and len([h for h in history if not h["current_offer"]])==2
     assert len(client.get("/api/products?status=all").json())==2
 
 
@@ -648,7 +657,7 @@ def test_comments_permissions_archive_and_delete(client):
     assert client.get(f"/api/products/{another_pid}/comments").json()==[]
 
 
-def test_manual_order_ownership_and_backup(client):
+def test_manual_order_ownership_and_export(client):
     ids=[product(client,name) for name in ("Альфа","Бета","Гамма")]
     guest=TestClient(client.app,headers=HEADERS)
     other=visitor(client,"order_reader")
@@ -676,8 +685,8 @@ def test_manual_order_ownership_and_backup(client):
     assert client.put(endpoint,json={"product_ids":[later,ids[0],ids[1],ids[2]]}).status_code==204
     backup=client.get("/api/export").json()
     assert [p["name"] for p in backup["products"]]==["Дельта","Альфа","Бета","Гамма"]
-    assert other.post("/api/import",json=backup).status_code==201
-    assert [p["name"] for p in other.get("/api/products?sort=manual").json()]==["Чужое","Дельта","Альфа","Бета","Гамма"]
+    assert other.post("/api/import",json=backup).status_code==404
+    assert [p["name"] for p in other.get("/api/products?sort=manual").json()]==["Чужое"]
 
 
 def test_profile_rename_keeps_data_sessions_and_comments(client):
