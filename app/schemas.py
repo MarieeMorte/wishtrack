@@ -75,6 +75,10 @@ class ProductOutput(BaseModel):
     priority: Priority
     archived_at: datetime | None
     completed_price: Decimal | None
+    owner_username: str | None = None
+    can_manage: bool = False
+    can_edit_offers: bool = False
+    reservation_status: Literal["free", "mine", "reserved"] | None = None
 
 
 class ArchiveInput(BaseModel):
@@ -121,3 +125,46 @@ def product_output(product):
         archived_at=aware(preferences.archived_at) if preferences and preferences.archived_at else None,
         completed_price=preferences.completed_price if preferences else None,
     )
+
+
+class RegisterInput(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_]+$")
+    display_name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=10, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value):
+        return value.lower()
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Укажите имя")
+        return value
+
+
+class LoginInput(BaseModel):
+    username: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class SettingsInput(BaseModel):
+    require_login_for_offers: bool
+
+
+class UserOutput(BaseModel):
+    username: str
+    display_name: str
+    require_login_for_offers: bool
+
+
+class ActivityOutput(BaseModel):
+    id: int
+    actor: str
+    action: str
+    subject: str
+    detail: str
+    created_at: datetime

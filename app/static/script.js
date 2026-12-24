@@ -10,6 +10,14 @@ const priorityNames = {high:"Очень хочу", normal:"Хочу", low:"Ко�
 const detailMatch = /^\/wish\/(\d+)\/?$/.exec(location.pathname);
 const detailId = detailMatch ? Number(detailMatch[1]) : null;
 const shareDialog = $("share-dialog");
+const profileMatch = /^\/u\/([a-zA-Z0-9_]+)\/?$/.exec(location.pathname);
+const profileUsername = profileMatch ? profileMatch[1].toLowerCase() : null;
+const panelDialog = $("panel-dialog");
+let user = null, profile = null, ownsList = false, setupRequired = false, ready = false;
+function ownerQuery(query = new URLSearchParams()) {
+  if (profileUsername) query.set("username",profileUsername);
+  return query;
+}
 let view = "active";
 let searchTimer = null;
 let saveAction = null;
@@ -45,9 +53,9 @@ function button(label, handler, className = "outline") {
 }
 
 async function api(path, method = "GET", data) {
-  const options = { method };
+  const options = { method, headers: {"X-WishTrack-Request":"1"} };
   if (data !== undefined) {
-    options.headers = { "Content-Type": "application/json" };
+    options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(data);
   }
   let response;
@@ -346,8 +354,11 @@ function archiveForm(product) {
   }, null, "В архив");
 }
 
-function shareProduct(product) {
-  const url = new URL("/wish/" + product.id, location.origin);
+function shareProduct(product) { openShare("/wish/"+product.id,"Поделиться желанием","Ссылка на товар"); }
+function openShare(path,title,label) {
+  $("share-title").textContent=title;
+  $("share-label-text").textContent=label;
+  const url = new URL(path, location.origin);
   $("share-link").value = url.href;
   $("share-feedback").hidden = true;
   $("share-local").hidden = !["localhost","127.0.0.1","[::1]","0.0.0.0"].includes(url.hostname);
@@ -392,7 +403,7 @@ function renderOffer(product, offer) {
   date.append(el("span", "", "Проверено: " + new Date(offer.updated_at).toLocaleDateString("ru-RU")));
   if (offer.is_stale && !product.archived_at) date.append(el("span", "badge", "Возможно, устарела"));
   const actions = el("div", "offer-actions");
-  if (!product.archived_at) actions.append(
+  if (product.can_edit_offers) actions.append(
     button("Актуальна", async () => { await api("/offers/" + offer.id + "/confirm", "POST"); await load(); }),
     button("Изменить", () => offerForm(product, offer)),
     button("Удалить", () => askDelete("/offers/" + offer.id, "Удалить предложение?", offer.marketplace + " · " + money(offer.price) + ". Удалить эту ссылку и цену? История сохранится."), "outline danger"),
@@ -435,15 +446,15 @@ function drawHistoryChart(canvas, points) {
     ctx.fillText(new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(v)+" ₽",left-6,yy,left-10);
   }
   const gradient=ctx.createLinearGradient(0,top,0,h-bottom);
-  gradient.addColorStop(0,"#73304725");gradient.addColorStop(1,"#73304702");
+  gradient.addColorStop(0,"#862B4A25");gradient.addColorStop(1,"#862B4A02");
   ctx.beginPath();ctx.moveTo(x(0),h-bottom);
   vals.forEach((v,i)=>ctx.lineTo(x(i),y(v)));
   ctx.lineTo(x(vals.length-1),h-bottom);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
   ctx.beginPath(); vals.forEach((v,i)=>i?ctx.lineTo(x(i),y(v)):ctx.moveTo(x(i),y(v)));
-  ctx.strokeStyle="#733047";ctx.lineWidth=2.5;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
+  ctx.strokeStyle="#862B4A";ctx.lineWidth=2.5;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
   vals.forEach((v,i)=>{
-    ctx.beginPath();ctx.arc(x(i),y(v),3.7,0,Math.PI*2);ctx.fillStyle="#c9a768";ctx.fill();
-    ctx.strokeStyle="#733047";ctx.lineWidth=1.2;ctx.stroke();
+    ctx.beginPath();ctx.arc(x(i),y(v),3.7,0,Math.PI*2);ctx.fillStyle="#D6B05D";ctx.fill();
+    ctx.strokeStyle="#862B4A";ctx.lineWidth=1.2;ctx.stroke();
   });
   const start = new Date(points[0].recorded_at).toLocaleDateString("ru-RU");
   const end = new Date(points.at(-1).recorded_at).toLocaleDateString("ru-RU");
@@ -539,13 +550,20 @@ function renderProduct(product) {
       (product.completed_price!==null?" · Покупка: "+money(product.completed_price):"")));
   }
   const controls = el("div", "product-controls");
-  if(!archived) controls.append(button("＋ Предложение", () => offerForm(product), "red"));
-  controls.append(
+  if(product.can_edit_offers) controls.append(button("＋ Предложение", () => offerForm(product), "red"));
+  if(product.can_manage) controls.append(
     button("Изменить", () => productForm(product), "quiet"),
     archived?button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"outline"):button("Исполнено",()=>archiveForm(product),"outline"),
-    button("Поделиться",()=>shareProduct(product),"share-button"),
     button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "quiet danger"),
   );
+  if(!archived) controls.append(button("Поделиться",()=>shareProduct(product),"share-button"));
+  if(product.reservation_status==="free") controls.append(button("Зарезервировать подарок",async()=>{await api("/products/"+product.id+"/reserve","POST");await load();},"outline reserve-button"));
+  if(product.reservation_status==="mine") controls.append(button("Снять мой резерв",async()=>{await api("/products/"+product.id+"/reserve","DELETE");await load();},"outline reserve-button"));
+  if(product.reservation_status==="reserved") info.append(el("p","reserved-label","Подарок уже зарезервирован"));
+  if(product.reservation_status==="mine") info.append(el("p","reserved-label","Подарок зарезервирован тобой"));
+  if(!user && !product.can_manage && !archived) controls.append(button("Войти, чтобы зарезервировать",()=>authForm(false),"quiet"));
+  if(!product.can_edit_offers && !archived && !user) info.append(el("p","upload-help","Для редактирования предложений требуется вход."));
+
   info.append(controls);
   const priceArea = el("div","price-area");
   const priceBlock = el("div");
@@ -620,7 +638,7 @@ function render(products) {
     if(detailId){empty.append(el("h3","","Желание не найдено"),el("p","","Возможно, товар был удалён."));}
     else if(hasFilters())empty.append(el("h3","","Ничего не найдено"),el("p","","Попробуй изменить поиск или фильтры."),button("Сбросить фильтры",resetFilters,"outline"));
     else if(view==="archived")empty.append(el("h3","","Архив пока пуст"),el("p","","После исполнения желания отметь его в карточке товара."));
-    else empty.append(el("h3", "", "Вишлист пока пуст"),el("p","","Добавь первый товар, ссылки и цены."),button("＋ Добавить товар", () => productForm(), "red"));
+    else {empty.append(el("h3", "", "Вишлист пока пуст"));if(ownsList)empty.append(el("p","","Добавь первый товар, ссылки и цены."),button("＋ Добавить товар", () => productForm(), "red"));}
     root.append(empty);
   } else for (const product of products) root.append(renderProduct(product));
 }
@@ -654,6 +672,7 @@ function filtersQuery(){
 }
 let loadId = 0;
 async function load() {
+  if (!ready) return;
   const id = ++loadId;
   notify();
   try {
@@ -661,9 +680,10 @@ async function load() {
       const product=await api("/products/"+detailId);
       if(id!==loadId)return;
       document.title=product.name+" — WishTrack";
+      $("back-to-list").href="/u/"+encodeURIComponent(product.owner_username);
       render([product]);
     } else {
-      const [products,summary]=await Promise.all([api("/products?"+filtersQuery()),api("/summary")]);
+      const [products,summary]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery())]);
       if(id!==loadId)return;
       renderSummary(summary);render(products);
     }
@@ -685,5 +705,129 @@ if(detailId){
   for(const id of ["search","min-price","max-price"])$(id).addEventListener("input",scheduleLoad);
   for(const id of ["sort","priority-filter","market-filter","stale-filter"])$(id).addEventListener("change",load);
 }
-window.addEventListener("focus", () => { if (!dialog.open && !confirmDialog.open && !shareDialog.open) load(); });
-load();
+function authForm(register) {
+  const username=field({label:"Логин",required:true,maxLength:32,placeholder:"Например, dasha"});
+  username.input.autocomplete="username";
+  if(register){username.input.pattern="[A-Za-z0-9_]{3,32}";username.input.title="От 3 до 32 латинских букв, цифр или подчёркиваний";}
+  const name=field({label:"Имя",required:true,maxLength:80,placeholder:"Дарья"});
+  const pass=field({label:register?"Пароль (от 10 символов)":"Пароль",type:"password",required:true,maxLength:128});
+  pass.input.autocomplete=register?"new-password":"current-password";
+  if(register)pass.input.minLength=10;
+  const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
+  repeat.input.autocomplete="new-password";
+  beginForm(register?"Создать аккаунт":"Вход",[username.wrapper,...(register?[name.wrapper]:[]),pass.wrapper,...(register?[repeat.wrapper]:[])],async()=>{
+    if(register && pass.input.value!==repeat.input.value)throw new Error("Пароли не совпадают");
+    await api("/auth/"+(register?"register":"login"),"POST",{username:username.input.value,password:pass.input.value,...(register?{display_name:name.input.value}:{})});
+    location.reload();
+  },null,register?"Зарегистрироваться":"Войти");
+}
+function showPanel(title,nodes) {
+  $("panel-title").textContent=title;
+  $("panel-content").replaceChildren(...nodes);
+  if(!panelDialog.open)panelDialog.showModal();
+}
+$("close-panel").addEventListener("click",()=>panelDialog.close());
+function settingsForm() {
+  const label=el("label","setting-option");
+  const check=document.createElement("input");check.type="checkbox";check.checked=user.require_login_for_offers;
+  const text=el("div");text.append(el("strong","","Только авторизованные посетители"),el("p","upload-help","Если включено, гости смогут смотреть желания, но не смогут изменять, добавлять, подтверждать или удалять предложения."));
+  label.append(check,text);
+  beginForm("Настройки доступа",[label],async()=>{
+    user=await api("/settings","PUT",{require_login_for_offers:check.checked});
+  });
+}
+function metric(label,value) {const item=el("div","stat-metric");item.append(el("span","",label),el("strong","",String(value)));return item;}
+function barGroup(title, entries) {
+  const group=el("section","stat-bars");group.append(el("h3","",title));
+  const maximum=Math.max(1,...entries.map(x=>x[1]));
+  for(const [name,count] of entries){const row=el("div","stat-bar-row"), track=el("div","stat-track"), fill=el("div","stat-fill");
+    fill.style.width=(100*count/maximum)+"%";track.append(fill);row.append(el("span","",name),track,el("strong","",String(count)));group.append(row);}
+  return group;
+}
+async function statsPanel() {
+  const stats=await api("/stats");
+  const grid=el("div","stats-grid");
+  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("Стоимость желаний",money(stats.total_price)),metric("Потрачено (известные покупки)",money(stats.spent)));
+  const progress=el("section","stat-progress"),track=el("div","stat-track"),fill=el("div","stat-fill");
+  fill.style.width=stats.completion_percent+"%";track.append(fill);
+  progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
+  showPanel("Статистика",[grid,progress,barGroup("Приоритет активных желаний",Object.entries(stats.priority).map(([k,v])=>[priorityNames[k],v])),barGroup("Предложения по магазинам",Object.entries(stats.shops))]);
+}
+const activityLabels={product_created:"Желание добавлено",product_updated:"Желание изменено",product_deleted:"Желание удалено",offer_created:"Предложение добавлено",offer_updated:"Предложение изменено",offer_deleted:"Предложение удалено",offer_confirmed:"Цена подтверждена",archived:"Желание исполнено",restored:"Желание восстановлено",settings:"Настройки изменены",import:"Импорт"};
+async function activityPanel(){
+  const list=el("div","activity-list");let offset=0;
+  const more=button("Показать ещё",async()=>{await next();},"outline");
+  async function next(){
+    const rows=await api("/activity?limit=30&offset="+offset);
+    for(const a of rows){const item=el("article","activity-item"),head=el("div","activity-heading");
+      head.append(el("strong","",activityLabels[a.action]||a.action),el("span","activity-time",dateTime(a.created_at)));
+      item.append(head,el("div","","«"+a.subject+"» · "+a.actor));if(a.detail)item.append(el("p","activity-detail",a.detail));list.append(item);}
+    if(!offset&&!rows.length)list.append(el("p","upload-help","Новые действия появятся здесь."));
+    offset+=rows.length;more.hidden=rows.length<30;
+  }
+  await next();showPanel("История действий",[list,more]);
+}
+async function downloadBackup(){
+  const response=await fetch("/api/export");
+  if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Не удалось экспортировать");}
+  const link=document.createElement("a");const url=URL.createObjectURL(await response.blob());
+  link.href=url;link.download="wishtrack-backup.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function backupPanel(){
+  const input=document.createElement("input");input.type="file";input.accept=".json,application/json";
+  const result=el("p","backup-result");
+  const upload=button("Импортировать",async()=>{
+    result.textContent="";
+    if(!input.files.length){result.textContent="Выберите JSON-файл WishTrack.";return;}
+    const file=input.files[0];if(file.size>50*1024*1024){result.textContent="Файл больше 50 МБ.";return;}
+    const response=await fetch("/api/import",{method:"POST",headers:{"X-WishTrack-Request":"1","Content-Type":"application/json"},body:file});
+    const body=await response.json();if(!response.ok){result.textContent=body.detail||"Не удалось импортировать";return;}
+    result.textContent="Добавлено желаний: "+body.imported;input.value="";await load();
+  },"red");
+  showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, архив и историю цен. Аккаунты, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
+}
+async function reservationsPanel(){
+  const rows=await api("/reservations"),list=el("div","activity-list");
+  for(const entry of rows){
+    const item=el("article","activity-item"),link=el("a","reserved-link",entry.name);
+    link.href="/wish/"+entry.product_id;
+    item.append(link,el("p","activity-detail","Вишлист @"+entry.owner_username+" · "+dateTime(entry.created_at)),
+      button("Снять резерв",async()=>{await api("/products/"+entry.product_id+"/reserve","DELETE");await reservationsPanel();await load();},"outline"));
+    list.append(item);
+  }
+  if(!rows.length)list.append(el("p","upload-help","У тебя пока нет зарезервированных подарков."));
+  showPanel("Мои резервы",[list]);
+}
+function wireAccount(){
+  $("account-nav").hidden=false;
+  $("login-btn").hidden=!!user;$("register-btn").hidden=!!user||setupRequired;
+  $("logout-btn").hidden=!user;$("my-list-link").hidden=!user;$("reservations-btn").hidden=!user;
+  $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(error.message);}});
+  $("account-name").textContent=user?"@"+user.username:"";
+  for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
+  for(const id of ["register-btn","welcome-register"])$(id).addEventListener("click",()=>authForm(true));
+  $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(error.message);}});
+  for(const [id,handler] of [["settings-btn",settingsForm],["stats-btn",statsPanel],["activity-btn",activityPanel],["backup-btn",backupPanel],["share-list",()=>openShare("/u/"+user.username,"Поделиться вишлистом","Ссылка на вишлист")]]) {
+    $(id).addEventListener("click",async()=>{try{await handler();}catch(error){notify(error.message);}});
+  }
+}
+async function initialize(){
+  try{
+    const me=await api("/auth/me");user=me.user;setupRequired=me.setup_required;
+    wireAccount();
+    if(!detailId&&!profileUsername&&!user){
+      $("welcome").hidden=false;$("setup-message").hidden=!setupRequired;$("welcome-register").hidden=setupRequired;return;
+    }
+    $("workspace").hidden=false;
+    if(!detailId){
+      profile=profileUsername?await api("/profile/"+encodeURIComponent(profileUsername)):user;
+      ownsList=!!user && user.username===profile.username;
+      $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
+      $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
+      document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;
+    }
+    ready=true;await load();
+  }catch(error){$("workspace").hidden=false;$("hero").hidden=true;$("list-controls").hidden=true;notify(error.message);}
+}
+window.addEventListener("focus", () => { if (!dialog.open && !confirmDialog.open && !shareDialog.open && !panelDialog.open) load(); });
+initialize();

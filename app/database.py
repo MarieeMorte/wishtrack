@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL, create_engine, event
 from sqlalchemy.orm import DeclarativeBase
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -21,4 +21,9 @@ def make_engine(database_url=None):
         port=int(os.getenv("DB_PORT", "5432")),
         database=os.getenv("DB_NAME", "wishtrack"),
     )
-    return create_engine(url, pool_pre_ping=True)
+    engine = create_engine(url, pool_pre_ping=True)
+    if engine.dialect.name == "sqlite":
+        @event.listens_for(engine, "connect")
+        def sqlite_fks(connection, _):
+            connection.execute("PRAGMA foreign_keys=ON")
+    return engine

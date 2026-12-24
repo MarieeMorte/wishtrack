@@ -5,7 +5,10 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,12 +17,18 @@ from sqlalchemy.orm import Session
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
 from .images import decode_image
-from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, utc_now
+from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
-    product_output,
+    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput,
 )
+
+from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
+                   create_user, legacy_ids, resolve_owner, product_owner, access_product,
+                   output_product, is_owner, is_archived, record_activity, user_output,
+                   hash_password, verify_password, SAFE_METHODS)
+from .backup import owned_products, export_list, import_list, BackupFile, MAX_BACKUP
 
 STATIC = Path(__file__).parent / "static"
 PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2}
@@ -35,6 +44,13 @@ def find_or_404(session, model, item_id):
     if item is None:
         raise HTTPException(404, "Запись не найдена")
     return item
+
+
+def locked_product(session, product_id):
+    product = session.scalar(select(Product).where(Product.id == product_id).with_for_update())
+    if product is None:
+        raise HTTPException(404, "Запись не найдена")
+    return product
 
 
 def new_offer(data: OfferInput):
@@ -60,10 +76,9 @@ def set_product_image(product: Product, data: str | None):
         product.image.revision = uuid4().hex
 
 
-def all_products(session):
-    return [product_output(p) for p in session.scalars(
-        select(Product).order_by(Product.id.desc())
-    )]
+def all_products(session, owner, viewer):
+    return [output_product(session, p, owner, viewer) for p in owned_products(session, owner)
+            if is_owner(owner, viewer) or not is_archived(p)]
 
 
 def create_app(database_url=None):
@@ -78,12 +93,173 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="1.2.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.0.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    limiter = AuthLimiter()
+    # Неверный логин и неверный пароль используют одинаковый дорогостоящий хеш.
+    dummy_hash = hash_password("wishtrack-dummy-not-a-user")
+
+    @app.middleware("http")
+    async def api_security(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            if request.method not in SAFE_METHODS:
+                # Нестандартный заголовок требует CORS-preflight у чужого origin.
+                # CORS не разрешён; обычные HTML-формы также не проходят проверку.
+                if request.headers.get("X-WishTrack-Request") != "1" or request.headers.get("Sec-Fetch-Site") == "cross-site":
+                    return JSONResponse({"detail":"Недопустимый запрос"}, status_code=403)
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+        return await call_next(request)
+
+    @app.exception_handler(RequestValidationError)
+    async def safe_validation(request, exc):
+        return JSONResponse({"detail":[{"loc":e["loc"],"msg":e["msg"],"type":e["type"]} for e in exc.errors()]}, status_code=422)
+
+    @app.get("/api/auth/me")
+    def me(request: Request, session: Session = Depends(get_session)):
+        user = current_user(request, session)
+        return {"user":user_output(user) if user else None, "setup_required":bool(legacy_ids(session))}
+
+    @app.post("/api/auth/register", status_code=201)
+    def register(data: RegisterInput, request: Request, response: Response, session: Session = Depends(get_session)):
+        limiter.check(request)
+        if legacy_ids(session):
+            raise HTTPException(409, "Сначала перенесите существующий вишлист командой python -m app.bootstrap")
+        user = create_user(session, data)
+        start_session(request, response, session, user)
+        return user_output(user)
+
+    @app.post("/api/auth/login")
+    def login(data: LoginInput, request: Request, response: Response, session: Session = Depends(get_session)):
+        limiter.check(request)
+        user = session.scalar(select(User).where(User.username == data.username.strip().lower()))
+        valid = verify_password(data.password, user.password_hash if user else dummy_hash)
+        if not user or not valid:
+            raise HTTPException(401, "Неверный логин или пароль")
+        start_session(request, response, session, user)
+        return user_output(user)
+
+    @app.post("/api/auth/logout", status_code=204)
+    def logout(request: Request, response: Response, session: Session = Depends(get_session)):
+        end_session(request, response, session)
+
+    @app.get("/api/profile/{username}", response_model=UserOutput)
+    def profile(username: str, request: Request, session: Session = Depends(get_session)):
+        return user_output(resolve_owner(session, current_user(request, session), username))
+
+    @app.put("/api/settings", response_model=UserOutput)
+    def settings(data: SettingsInput, request: Request, session: Session = Depends(get_session)):
+        user = require_user(request, session)
+        user.require_login_for_offers = data.require_login_for_offers
+        record_activity(session, user, user, "settings", "Настройки", "Изменены права посетителей")
+        session.commit()
+        return user_output(user)
+
+    @app.get("/api/activity", response_model=list[ActivityOutput])
+    def activity(request: Request, limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0), session: Session = Depends(get_session)):
+        user = require_user(request, session)
+        rows = session.scalars(select(Activity).where(Activity.owner_id == user.id)
+                               .order_by(Activity.created_at.desc(), Activity.id.desc()).offset(offset).limit(limit))
+        return [ActivityOutput(id=a.id,actor=a.actor,action=a.action,subject=a.subject,detail=a.detail,created_at=aware(a.created_at)) for a in rows]
+
+    @app.get("/api/stats")
+    def stats(request: Request, session: Session = Depends(get_session)):
+        user = require_user(request, session)
+        items = [product_output(p) for p in owned_products(session,user)]
+        active = [p for p in items if not p.archived_at]
+        done = [p for p in items if p.archived_at]
+        purchases = [p.completed_price for p in done if p.completed_price is not None]
+        return {"active":len(active), "completed":len(done), "completion_percent":round(100*len(done)/len(items),1) if items else 0,
+            "total_price":str(sum((p.min_price for p in active if p.min_price is not None),Decimal("0"))),
+            "spent":str(sum(purchases,Decimal("0"))), "known_purchases":len(purchases),
+            "priority":{key:sum(p.priority==key for p in active) for key in PRIORITY_ORDER},
+            "shops":{shop:sum(o.marketplace==shop for p in active for o in p.offers) for shop in ("Ozon","Wildberries","Яндекс Маркет","Другой магазин")}}
+
+    @app.get("/api/export")
+    def export(request: Request, session: Session = Depends(get_session)):
+        user = require_user(request, session)
+        try:
+            body = export_list(session,user).model_dump_json()
+        except ValidationError:
+            raise HTTPException(413,"Вишлист превышает лимит формата резервной копии") from None
+        if len(body.encode("utf-8")) > MAX_BACKUP:
+            raise HTTPException(413,"Вишлист превышает лимит копии 50 МБ")
+        return Response(body, media_type="application/json", headers={"Content-Disposition":"attachment; filename=wishtrack-backup.json"})
+
+    @app.post("/api/import", status_code=201)
+    async def import_backup(request: Request, session: Session = Depends(get_session)):
+        user = require_user(request, session)
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > MAX_BACKUP:
+                raise HTTPException(413,"Файл больше 50 МБ")
+        try:
+            backup = BackupFile.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422,"Некорректный формат резервной копии WishTrack") from None
+        try:
+            count = import_list(session,user,backup)
+            record_activity(session,user,user,"import","Импорт",f"Добавлено желаний: {count}")
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(422,"Некорректные повторяющиеся записи в резервной копии") from None
+        return {"imported":count}
+
+    @app.get("/api/reservations")
+    def my_reservations(request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request,session)
+        reservations = session.scalars(select(Reservation).where(Reservation.user_id == viewer.id)
+                                      .order_by(Reservation.created_at.desc()))
+        result = []
+        for reservation in reservations:
+            product = session.get(Product,reservation.product_id)
+            if product and not is_archived(product):
+                owner = product_owner(session,product)
+                if not is_owner(owner,viewer):
+                    result.append({"product_id":product.id,"name":product.name,
+                                   "owner_username":owner.username,"created_at":aware(reservation.created_at)})
+        return result
+
+    @app.post("/api/products/{product_id}/reserve")
+    def reserve(product_id: int, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request,session)
+        product = locked_product(session,product_id)
+        owner = access_product(session,product,viewer)
+        if is_owner(owner,viewer): raise HTTPException(403,"Нельзя резервировать собственное желание")
+        existing = session.get(Reservation,product_id)
+        if existing:
+            if existing.user_id == viewer.id: return {"status":"mine"}
+            raise HTTPException(409,"Желание уже зарезервировано")
+        session.add(Reservation(product_id=product_id,user_id=viewer.id))
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(409,"Желание уже зарезервировано") from None
+        return {"status":"mine"}
+
+    @app.delete("/api/products/{product_id}/reserve",status_code=204)
+    def unreserve(product_id: int, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request,session)
+        product = locked_product(session,product_id)
+        owner = access_product(session,product,viewer)
+        if is_owner(owner,viewer): raise HTTPException(403,"Нельзя управлять чужим резервом")
+        reservation = session.get(Reservation,product_id)
+        if not reservation or reservation.user_id != viewer.id:
+            raise HTTPException(404,"Ваш резерв не найден")
+        session.delete(reservation)
+        session.commit()
+        return Response(status_code=204)
+
 
     @app.get("/", include_in_schema=False)
+    @app.get("/u/{username}", include_in_schema=False)
     @app.get("/wish/{product_id}", include_in_schema=False)
-    def index(product_id: int | None = None):
+    def index(product_id: int | None = None, username: str | None = None):
         return FileResponse(STATIC / "index.html")
 
     @app.get("/api/health")
@@ -95,8 +271,10 @@ def create_app(database_url=None):
         return {"status": "ok", "database": "ok"}
 
     @app.get("/api/summary", response_model=SummaryOutput)
-    def summary(session: Session = Depends(get_session)):
-        all_items = all_products(session)
+    def summary(request: Request, username: str | None = None, session: Session = Depends(get_session)):
+        viewer = current_user(request,session)
+        owner = resolve_owner(session,viewer,username)
+        all_items = all_products(session,owner,viewer)
         active = [p for p in all_items if p.archived_at is None]
         priced = [p for p in active if p.min_price is not None]
         offers = [o for p in active for o in p.offers]
@@ -109,6 +287,8 @@ def create_app(database_url=None):
 
     @app.get("/api/products", response_model=list[ProductOutput])
     def products(
+        request: Request,
+        username: str | None = None,
         sort: str = "price_asc",
         status: Literal["active", "archived", "all"] = "active",
         q: str = Query(default="", max_length=150),
@@ -124,8 +304,10 @@ def create_app(database_url=None):
         if min_price is not None and max_price is not None and min_price > max_price:
             raise HTTPException(400, "Минимальная цена не может быть выше максимальной")
         query = q.strip().casefold()
+        viewer = current_user(request,session)
+        owner = resolve_owner(session,viewer,username)
         result = []
-        for p in all_products(session):
+        for p in all_products(session,owner,viewer):
             if status == "active" and p.archived_at is not None:
                 continue
             if status == "archived" and p.archived_at is None:
@@ -157,7 +339,8 @@ def create_app(database_url=None):
         return priced + unpriced
 
     @app.post("/api/products", response_model=ProductOutput, status_code=201)
-    def create_product(data: ProductCreateInput, session: Session = Depends(get_session)):
+    def create_product(request: Request, data: ProductCreateInput, session: Session = Depends(get_session)):
+        viewer = require_user(request,session)
         product = Product(name=data.name, description=data.description,
                           preferences=ProductPreferences(priority=data.priority))
         product.offers = [new_offer(offer) for offer in data.offers]
@@ -166,51 +349,83 @@ def create_app(database_url=None):
         session.add(product)
         session.flush()
         session.add_all(price_point(offer, "created") for offer in product.offers)
+        session.add(ProductOwner(product_id=product.id,user_id=viewer.id))
+        record_activity(session,viewer,viewer,"product_created",product.name)
+        for offer in product.offers:
+            record_activity(session,viewer,viewer,"offer_created",product.name,f"{offer.marketplace}: {offer.price} ₽")
         session.commit()
         session.refresh(product)
-        return product_output(product)
+        return output_product(session,product,viewer,viewer)
 
     @app.get("/api/products/{product_id}", response_model=ProductOutput)
-    def get_product(product_id: int, session: Session = Depends(get_session)):
-        return product_output(find_or_404(session, Product, product_id))
+    def get_product(request: Request, product_id: int, session: Session = Depends(get_session)):
+        viewer = current_user(request,session)
+        product = find_or_404(session,Product,product_id)
+        owner = access_product(session,product,viewer)
+        return output_product(session,product,owner,viewer)
 
     @app.put("/api/products/{product_id}", response_model=ProductOutput)
-    def update_product(product_id: int, data: ProductInput, session: Session = Depends(get_session)):
+    def update_product(request: Request, product_id: int, data: ProductInput, session: Session = Depends(get_session)):
         product = find_or_404(session, Product, product_id)
+        viewer = require_user(request,session)
+        owner = access_product(session,product,viewer,"owner")
+        changes = []
+        if product.name != data.name:
+            changes.append(f"Название: {product.name} → {data.name}")
+        if product.description != data.description:
+            changes.append("Описание изменено")
+        if data.priority is not None and data.priority != (product.preferences.priority if product.preferences else "normal"):
+            labels = {"high":"Очень хочу","normal":"Хочу","low":"Когда-нибудь"}
+            old_priority = product.preferences.priority if product.preferences else "normal"
+            changes.append(f"Приоритет: {labels[old_priority]} → {labels[data.priority]}")
+        if "image_data" in data.model_fields_set:
+            if data.image_data is not None: changes.append("Фотография обновлена")
+            elif product.image is not None: changes.append("Фотография удалена")
         product.name = data.name
         product.description = data.description
         if data.priority is not None:
             preferences_for(product).priority = data.priority
         if "image_data" in data.model_fields_set:
             set_product_image(product, data.image_data)
+        if changes:
+            record_activity(session,owner,viewer,"product_updated",product.name,"; ".join(changes))
         session.commit()
         session.refresh(product)
-        return product_output(product)
+        return output_product(session,product,owner,viewer)
 
     @app.post("/api/products/{product_id}/archive", response_model=ProductOutput)
-    def archive_product(product_id: int, data: ArchiveInput, session: Session = Depends(get_session)):
-        product = find_or_404(session, Product, product_id)
+    def archive_product(request: Request, product_id: int, data: ArchiveInput, session: Session = Depends(get_session)):
+        product = locked_product(session,product_id)
+        viewer = require_user(request,session)
+        owner = access_product(session,product,viewer,"owner")
         preferences = preferences_for(product)
         if preferences.archived_at is None:
             preferences.archived_at = utc_now()
             preferences.completed_price = data.completed_price
+            reservation = session.get(Reservation,product.id)
+            if reservation: session.delete(reservation)
+            record_activity(session,owner,viewer,"archived",product.name, f"Стоимость покупки: {data.completed_price} ₽" if data.completed_price is not None else "")
         session.commit()
         session.refresh(product)
-        return product_output(product)
+        return output_product(session,product,owner,viewer)
 
     @app.post("/api/products/{product_id}/restore", response_model=ProductOutput)
-    def restore_product(product_id: int, session: Session = Depends(get_session)):
-        product = find_or_404(session, Product, product_id)
+    def restore_product(request: Request, product_id: int, session: Session = Depends(get_session)):
+        product = locked_product(session,product_id)
+        viewer = require_user(request,session)
+        owner = access_product(session,product,viewer,"owner")
         preferences = preferences_for(product)
         preferences.archived_at = None
         preferences.completed_price = None
+        record_activity(session,owner,viewer,"restored",product.name)
         session.commit()
         session.refresh(product)
-        return product_output(product)
+        return output_product(session,product,owner,viewer)
 
     @app.get("/api/products/{product_id}/history", response_model=list[PricePointOutput])
-    def history(product_id: int, session: Session = Depends(get_session)):
+    def history(request: Request, product_id: int, session: Session = Depends(get_session)):
         product = find_or_404(session, Product, product_id)
+        access_product(session,product,current_user(request,session))
         active_ids = {offer.id for offer in product.offers}
         records = session.scalars(select(PricePoint).where(
             PricePoint.product_id == product_id
@@ -223,7 +438,9 @@ def create_app(database_url=None):
         ]
 
     @app.get("/api/products/{product_id}/image", responses={200: {"content": {"image/webp": {}}}}, response_class=Response)
-    def get_product_image(product_id: int, session: Session = Depends(get_session)):
+    def get_product_image(request: Request, product_id: int, session: Session = Depends(get_session)):
+        product = find_or_404(session,Product,product_id)
+        access_product(session,product,current_user(request,session))
         image = find_or_404(session, ProductImage, product_id)
         return Response(image.data, media_type="image/webp", headers={
             "Cache-Control": "private, no-cache",
@@ -231,27 +448,38 @@ def create_app(database_url=None):
         })
 
     @app.delete("/api/products/{product_id}", status_code=204)
-    def delete_product(product_id: int, session: Session = Depends(get_session)):
-        session.delete(find_or_404(session, Product, product_id))
+    def delete_product(request: Request, product_id: int, session: Session = Depends(get_session)):
+        product = find_or_404(session,Product,product_id)
+        viewer = require_user(request,session)
+        owner = access_product(session,product,viewer,"owner")
+        record_activity(session,owner,viewer,"product_deleted",product.name)
+        session.delete(product)
         session.commit()
         return Response(status_code=204)
 
     @app.post("/api/products/{product_id}/offers", response_model=OfferOutput, status_code=201)
-    def create_offer(product_id: int, data: OfferInput, session: Session = Depends(get_session)):
-        find_or_404(session, Product, product_id)
+    def create_offer(request: Request, product_id: int, data: OfferInput, session: Session = Depends(get_session)):
+        product = find_or_404(session,Product,product_id)
+        viewer = current_user(request,session)
+        owner = access_product(session,product,viewer,"offers")
         offer = new_offer(data)
         offer.product_id = product_id
         session.add(offer)
         session.flush()
         session.add(price_point(offer, "created"))
+        record_activity(session,owner,viewer,"offer_created",product.name,f"{offer.marketplace}: {offer.price} ₽")
         session.commit()
         session.refresh(offer)
         return offer_output(offer)
 
     @app.put("/api/offers/{offer_id}", response_model=OfferOutput)
-    def update_offer(offer_id: int, data: OfferInput, session: Session = Depends(get_session)):
+    def update_offer(request: Request, offer_id: int, data: OfferInput, session: Session = Depends(get_session)):
         offer = find_or_404(session, Offer, offer_id)
+        viewer = current_user(request,session)
+        owner = access_product(session,offer.product,viewer,"offers")
         url = str(data.url)
+        old_price = offer.price
+        old_url = offer.url
         price_changed = offer.price != data.price
         url_changed = offer.url != url
         if price_changed or url_changed:
@@ -261,21 +489,29 @@ def create_app(database_url=None):
         offer.marketplace = marketplace_for(url)
         if price_changed or url_changed:
             session.add(price_point(offer, "relinked" if url_changed else "changed"))
+            record_activity(session,owner,viewer,"offer_updated",offer.product.name,f"{old_price} → {offer.price} ₽"+(f"; ссылка: {old_url} → {url}" if url_changed else ""))
         session.commit()
         session.refresh(offer)
         return offer_output(offer)
 
     @app.post("/api/offers/{offer_id}/confirm", response_model=OfferOutput)
-    def confirm_offer(offer_id: int, session: Session = Depends(get_session)):
+    def confirm_offer(request: Request, offer_id: int, session: Session = Depends(get_session)):
         offer = find_or_404(session, Offer, offer_id)
+        viewer = current_user(request,session)
+        owner = access_product(session,offer.product,viewer,"offers")
         offer.updated_at = utc_now()
+        record_activity(session,owner,viewer,"offer_confirmed",offer.product.name,f"{offer.marketplace}: {offer.price} ₽")
         session.commit()
         session.refresh(offer)
         return offer_output(offer)
 
     @app.delete("/api/offers/{offer_id}", status_code=204)
-    def delete_offer(offer_id: int, session: Session = Depends(get_session)):
-        session.delete(find_or_404(session, Offer, offer_id))
+    def delete_offer(request: Request, offer_id: int, session: Session = Depends(get_session)):
+        offer = find_or_404(session,Offer,offer_id)
+        viewer = current_user(request,session)
+        owner = access_product(session,offer.product,viewer,"offers")
+        record_activity(session,owner,viewer,"offer_deleted",offer.product.name,f"{offer.marketplace}: {offer.price} ₽")
+        session.delete(offer)
         session.commit()
         return Response(status_code=204)
 

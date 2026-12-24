@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#25182d">
+  <meta name="theme-color" content="#28142f">
   <title>WishTrack — мой вишлист</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/script.js" defer></script>
@@ -11,11 +11,31 @@
 <body>
   <header class="topbar"><div class="shell topbar-inner">
     <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
+    <nav id="account-nav" class="account-nav" aria-label="Аккаунт" hidden>
+      <a id="my-list-link" class="nav-link" href="/" hidden>Мой вишлист</a>
+      <button id="reservations-btn" class="button nav-button" type="button" hidden>Мои резервы</button>
+      <span id="account-name"></span>
+      <button id="login-btn" class="button nav-button" type="button" hidden>Войти</button>
+      <button id="register-btn" class="button gold" type="button" hidden>Регистрация</button>
+      <button id="logout-btn" class="button nav-button" type="button" hidden>Выйти</button>
+    </nav>
   </div></header>
   <main class="shell">
+    <section id="welcome" class="welcome" hidden>
+      <div class="welcome-panel">
+        <h1>Желания, которые ближе<span>.</span></h1>
+        <p>Создавай свой вишлист, сравнивай предложения и делись желаниями с друзьями.</p>
+        <div class="welcome-actions">
+          <button id="welcome-login" class="button gold" type="button">Войти</button>
+          <button id="welcome-register" class="button nav-button" type="button">Создать аккаунт</button>
+        </div>
+        <p id="setup-message" hidden>Существующий вишлист нужно перенести в аккаунт. В терминале проекта выполни <code>python -m app.bootstrap</code>, затем войди.</p>
+      </div>
+    </section>
+    <div id="workspace" hidden>
     <section class="hero" id="hero">
       <div class="hero-content">
-        <h1>Мой вишлист<span>.</span></h1>
+        <h1><span id="list-title" class="hero-title">Мой вишлист</span><span>.</span></h1>
         <div class="summary">
           <span><strong id="product-count">—</strong> <span id="product-word">товаров</span></span>
           <span class="summary-dot">·</span>
@@ -33,6 +53,13 @@
         <button id="add-product" class="button gold">＋ Добавить товар</button>
       </div>
     </section>
+    <nav class="owner-tools" id="owner-tools" hidden aria-label="Управление вишлистом">
+      <button id="share-list" class="button outline">Поделиться вишлистом</button>
+      <button id="settings-btn" class="button outline">Настройки</button>
+      <button id="stats-btn" class="button outline">Статистика</button>
+      <button id="activity-btn" class="button outline">История действий</button>
+      <button id="backup-btn" class="button outline">Экспорт и импорт</button>
+    </nav>
     <section class="catalog" aria-label="Товары">
       <div id="list-controls">
         <div class="view-tabs" aria-label="Разделы вишлиста">
@@ -55,10 +82,11 @@
           </div>
         </details>
       </div>
-      <div class="shared-header" id="shared-header" hidden><a class="button outline" href="/">← Ко всем желаниям</a><h2>Желание</h2></div>
+      <div class="shared-header" id="shared-header" hidden><a class="button outline" id="back-to-list" href="/">← Ко всем желаниям</a><h2>Желание</h2></div>
       <div id="notice" role="alert" hidden></div>
       <div id="products" aria-live="polite"></div>
     </section>
+    </div>
   </main>
   <footer class="shell footer">Цены указываются вручную. Проверяйте стоимость перед покупкой.</footer>
 
@@ -86,11 +114,15 @@
   <dialog id="share-dialog" class="confirm-dialog" aria-labelledby="share-title">
     <div class="dialog-head"><h2 id="share-title">Поделиться желанием</h2><button class="icon-button" id="close-share" type="button" aria-label="Закрыть">×</button></div>
     <div class="dialog-body">
-      <label class="share-label">Ссылка на товар <input type="url" id="share-link" readonly></label>
+      <label class="share-label"><span id="share-label-text">Ссылка на товар</span> <input type="url" id="share-link" readonly></label>
       <p class="upload-help" id="share-local" hidden>Локальная ссылка откроется только на этом компьютере. После публикации сервиса используй его публичный адрес.</p>
       <p id="share-feedback" role="status" class="share-feedback" hidden></p>
     </div>
     <div class="dialog-actions"><button class="button outline" id="cancel-share" type="button">Закрыть</button><button class="button red" id="copy-share" type="button">Копировать ссылку</button></div>
+  </dialog>
+  <dialog id="panel-dialog" aria-labelledby="panel-title">
+    <div class="dialog-head"><h2 id="panel-title"></h2><button class="icon-button" id="close-panel" type="button" aria-label="Закрыть">×</button></div>
+    <div class="dialog-body panel-body" id="panel-content"></div>
   </dialog>
 </body>
 </html>

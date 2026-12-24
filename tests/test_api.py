@@ -6,12 +6,28 @@ from sqlalchemy.orm import Session
 
 from app.main import create_app
 from app.models import Offer
+from app.bootstrap import claim_legacy
+from app.schemas import RegisterInput
+
+HEADERS = {"X-WishTrack-Request":"1"}
+ACCOUNT = {"username":"dasha","display_name":"Дарья","password":"testing-password-123"}
+
+def register(client, data=ACCOUNT):
+    response = client.post("/api/auth/register",json=data)
+    assert response.status_code == 201, response.text
+    return response
+
+def migrate_and_login(client):
+    with Session(client.app.state.engine) as session:
+        claim_legacy(session,RegisterInput(**ACCOUNT))
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==200
 
 
 @pytest.fixture
 def client(tmp_path):
     app = create_app(f"sqlite:///{tmp_path / 'test.sqlite3'}")
-    with TestClient(app) as test_client:
+    with TestClient(app,headers=HEADERS) as test_client:
+        register(test_client)
         yield test_client
 
 
@@ -163,7 +179,10 @@ def test_existing_database_gains_image_table_without_losing_products(tmp_path):
                                                      url="https://ozon.ru/item", price=750))
     assert "product_images" not in inspect(engine).get_table_names()
     engine.dispose()
-    with TestClient(create_app(url)) as new_client:
+    with TestClient(create_app(url),headers=HEADERS) as new_client:
+        assert new_client.get("/api/products/37").status_code==404
+        assert new_client.post("/api/auth/register",json=ACCOUNT).status_code==409
+        migrate_and_login(new_client)
         record = new_client.get("/api/products/37").json()
         assert record["name"] == "Старый товар"
         assert record["image_url"] is None
@@ -261,8 +280,10 @@ def test_history_baseline_migration_is_idempotent(tmp_path):
         conn.execute(Offer.__table__.insert().values(id=72,product_id=71,marketplace="Ozon",url="https://ozon.ru/item",price=500,updated_at=old_time))
         conn.execute(ProductImage.__table__.insert().values(product_id=71,data=b"test",revision="existing"))
     engine.dispose()
-    for _ in range(2):
-        with TestClient(create_app(url)) as new_client:
+    for index in range(2):
+        with TestClient(create_app(url),headers=HEADERS) as new_client:
+            if index==0: migrate_and_login(new_client)
+            else: assert new_client.post("/api/auth/login",json=ACCOUNT).status_code==200
             item=new_client.get("/api/products/71").json()
             assert item["priority"]=="normal" and item["image_url"] and item["archived_at"] is None
             records=new_client.get("/api/products/71/history").json()
@@ -280,3 +301,121 @@ def test_deleted_offer_history_not_assigned_to_new_offer(client):
     assert len(history) == 2
     assert history[0]["current_offer"] is False
     assert history[1]["current_offer"] is True
+
+
+def visitor(client, username):
+    other = TestClient(client.app, headers=HEADERS)
+    register(other, {"username":username,"display_name":username,"password":"visitor-password-123"})
+    return other
+
+
+def test_auth_session_and_csrf(client):
+    from app.models import User, LoginSession
+    from sqlalchemy import select
+    with Session(client.app.state.engine) as session:
+        user=session.scalar(select(User))
+        assert user.password_hash.startswith("scrypt$")
+        token=session.scalar(select(LoginSession))
+        assert token.token_hash != client.cookies.get("wishtrack_session")
+    assert client.post("/api/products",json={"name":"Test"},headers={"X-WishTrack-Request":"wrong"}).status_code==403
+    assert client.post("/api/products",json={"name":"Test"},headers={"Sec-Fetch-Site":"cross-site"}).status_code==403
+    old_cookie=client.cookies.get("wishtrack_session")
+    assert client.post("/api/auth/logout").status_code==204
+    assert client.get("/api/auth/me").json()["user"] is None
+    assert client.get("/api/products").status_code==401
+    assert client.get("/api/auth/me",cookies={"wishtrack_session":old_cookie}).json()["user"] is None
+    assert client.post("/api/auth/login",json={"username":"dasha","password":"wrong"}).status_code==401
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==200
+    assert client.post("/api/auth/register",json=ACCOUNT).status_code==409
+
+
+def test_owner_visitor_isolation_and_offer_permissions(client):
+    item=client.post("/api/products",json={"name":"Мой товар","image_data":make_image_data()}).json()
+    pid=item["id"]
+    guest=TestClient(client.app,headers=HEADERS)
+    other=visitor(client,"visitor")
+    assert guest.get("/api/products").status_code==401
+    assert other.get("/api/products").json()==[]
+    assert guest.get("/api/products?username=dasha").json()[0]["id"]==pid
+    assert guest.get(f"/api/products/{pid}").json()["can_edit_offers"]
+    assert other.put(f"/api/products/{pid}",json={"name":"Взлом"}).status_code==403
+    assert other.delete(f"/api/products/{pid}").status_code==403
+    assert other.post(f"/api/products/{pid}/archive",json={}).status_code==403
+    assert guest.post("/api/products",json={"name":"Аноним"}).status_code==401
+    assert guest.get(f"/api/products/{pid}/image").status_code==200
+    row=offer(guest,pid,"https://ozon.ru/item",500)
+    oid=row["id"]
+    assert guest.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item","price":"450"}).status_code==200
+    assert client.put("/api/settings",json={"require_login_for_offers":True}).status_code==200
+    assert not guest.get(f"/api/products/{pid}").json()["can_edit_offers"]
+    assert guest.post(f"/api/products/{pid}/offers",json={"url":"https://ozon.ru/","price":100}).status_code==403
+    assert guest.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item","price":"400"}).status_code==403
+    assert guest.post(f"/api/offers/{oid}/confirm").status_code==403
+    assert guest.delete(f"/api/offers/{oid}").status_code==403
+    assert other.delete(f"/api/offers/{oid}").status_code==204
+    logs=client.get("/api/activity").json()
+    assert any(a["actor"]=="Гость" and a["action"]=="offer_updated" for a in logs)
+    assert any(a["actor"]=="@visitor" and a["action"]=="offer_deleted" for a in logs)
+    assert not other.get("/api/activity").json()
+    assert guest.get("/api/activity").status_code==401
+    assert client.post(f"/api/products/{pid}/archive",json={}).status_code==200
+    for endpoint in [f"/api/products/{pid}",f"/api/products/{pid}/image",f"/api/products/{pid}/history"]:
+        assert guest.get(endpoint).status_code==404
+        assert other.get(endpoint).status_code==404
+    assert guest.get("/api/products?username=dasha&status=all").json()==[]
+    assert guest.get("/api/summary?username=dasha").json()["archived_count"]==0
+
+
+def test_gift_reservations_hidden_and_exclusive(client):
+    pid=product(client,"Подарок")
+    first=visitor(client,"first")
+    second=visitor(client,"second")
+    guest=TestClient(client.app,headers=HEADERS)
+    endpoint=f"/api/products/{pid}"
+    assert client.post(endpoint+"/reserve").status_code==403
+    assert guest.post(endpoint+"/reserve").status_code==401
+    assert first.get(endpoint).json()["reservation_status"]=="free"
+    assert first.post(endpoint+"/reserve").status_code==200
+    assert first.get(endpoint).json()["reservation_status"]=="mine"
+    assert first.get("/api/reservations").json()[0]["product_id"]==pid
+    assert client.get("/api/reservations").json()==[]
+    assert second.get("/api/reservations").json()==[]
+    assert second.get(endpoint).json()["reservation_status"]=="reserved"
+    assert second.post(endpoint+"/reserve").status_code==409
+    assert second.delete(endpoint+"/reserve").status_code==404
+    assert client.get(endpoint).json()["reservation_status"] is None
+    assert guest.get(endpoint).json()["reservation_status"] is None
+    assert client.delete(endpoint+"/reserve").status_code==403
+    assert "reserve" not in str(client.get("/api/activity").json())
+    assert "reservation" not in str(client.get("/api/export").json())
+    assert first.delete(endpoint+"/reserve").status_code==204
+    assert second.post(endpoint+"/reserve").status_code==200
+    assert client.post(endpoint+"/archive",json={}).status_code==200
+    assert client.post(endpoint+"/restore").status_code==200
+    assert second.get(endpoint).json()["reservation_status"]=="free"
+
+
+def test_backup_and_stats_integrity(client):
+    item=client.post("/api/products",json={"name":"Фото","priority":"high","image_data":make_image_data(),
+        "offers":[{"url":"https://ozon.ru/item","price":700},{"url":"https://wildberries.ru/item","price":800}]}).json()
+    pid=item["id"];oid=item["offers"][0]["id"]
+    client.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item","price":"650"}).raise_for_status()
+    client.delete(f"/api/offers/{oid}").raise_for_status()
+    client.post(f"/api/products/{pid}/archive",json={"completed_price":600}).raise_for_status()
+    product(client,"Новое желание")
+    stats=client.get("/api/stats").json()
+    assert stats["completed"]==1 and stats["active"]==1 and stats["spent"]=="600.00"
+    backup=client.get("/api/export").json()
+    assert len(backup["products"])==2 and backup["version"]==1
+    assert "password" not in str(backup) and "owner_id" not in str(backup)
+    other=visitor(client,"backupuser")
+    assert other.post("/api/import",json={"version":999}).status_code==422
+    assert other.get("/api/products?status=all").json()==[]
+    assert other.post("/api/import",json=backup).json()=={"imported":2}
+    restored=other.get("/api/products?status=archived").json()[0]
+    assert restored["name"]=="Фото" and restored["id"]!=pid and restored["priority"]=="high"
+    assert float(restored["completed_price"])==600
+    assert other.get(restored["image_url"]).status_code==200
+    history=other.get(f"/api/products/{restored['id']}/history").json()
+    assert len(history)==3 and len([h for h in history if not h["current_offer"]])==2
+    assert len(client.get("/api/products?status=all").json())==2
