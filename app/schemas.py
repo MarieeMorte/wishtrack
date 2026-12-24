@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
 Priority = Literal["high", "normal", "low"]
+Visibility = Literal["public", "authenticated", "private"]
 
 
 class ProductInput(BaseModel):
@@ -77,6 +78,10 @@ class ProductOutput(BaseModel):
     completed_price: Decimal | None
     owner_username: str | None = None
     can_manage: bool = False
+    can_share: bool = True
+    comment_count: int = 0
+    can_comment: bool = False
+    manual_position: int | None = None
     can_edit_offers: bool = False
     reservation_status: Literal["free", "mine", "reserved"] | None = None
 
@@ -122,15 +127,15 @@ def product_output(product):
         min_price=min((o.price for o in offers), default=None),
         image_url=f"/api/products/{product.id}/image?v={product.image.revision}" if product.image else None,
         priority=preferences.priority if preferences else "normal",
+        manual_position=product.manual_order.position if product.manual_order else None,
         archived_at=aware(preferences.archived_at) if preferences and preferences.archived_at else None,
         completed_price=preferences.completed_price if preferences else None,
     )
 
 
-class RegisterInput(BaseModel):
+class ProfileInput(BaseModel):
     username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_]+$")
     display_name: str = Field(min_length=1, max_length=80)
-    password: str = Field(min_length=10, max_length=128)
 
     @field_validator("username")
     @classmethod
@@ -146,6 +151,10 @@ class RegisterInput(BaseModel):
         return value
 
 
+class RegisterInput(ProfileInput):
+    password: str = Field(min_length=10, max_length=128)
+
+
 class LoginInput(BaseModel):
     username: str = Field(min_length=1, max_length=32)
     password: str = Field(min_length=1, max_length=128)
@@ -157,12 +166,42 @@ class DeleteAccountInput(BaseModel):
 
 class SettingsInput(BaseModel):
     require_login_for_offers: bool
+    visibility: Visibility | None = None
 
 
 class UserOutput(BaseModel):
     username: str
     display_name: str
     require_login_for_offers: bool
+    visibility: Visibility = "public"
+
+
+class CommentInput(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("body")
+    @classmethod
+    def clean_body(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Комментарий не может быть пустым")
+        return value
+
+
+class CommentOutput(BaseModel):
+    id: int
+    body: str
+    author_username: str
+    author_name: str
+    created_at: datetime
+    edited_at: datetime | None
+    can_edit: bool
+    can_delete: bool
+
+
+class OrderInput(BaseModel):
+    product_ids: list[int] = Field(max_length=10000)
+
 
 
 class ActivityOutput(BaseModel):

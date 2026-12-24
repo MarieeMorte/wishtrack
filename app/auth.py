@@ -8,10 +8,10 @@ from time import monotonic
 from threading import Lock
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, func
 from sqlalchemy.exc import IntegrityError
 
-from .models import User, LoginSession, Product, ProductOwner, Activity, Reservation, utc_now
+from .models import User, LoginSession, Product, ProductOwner, Activity, Reservation, ProductComment, utc_now
 from .schemas import RegisterInput, aware, UserOutput
 
 COOKIE = "wishtrack_session"
@@ -42,7 +42,7 @@ def token_hash(token):
 
 def user_output(user):
     return UserOutput(username=user.username, display_name=user.display_name,
-                      require_login_for_offers=user.require_login_for_offers)
+                      require_login_for_offers=user.require_login_for_offers, visibility=wishlist_visibility(user))
 
 
 def current_user(request, session):
@@ -107,6 +107,23 @@ def create_user(session, data: RegisterInput):
     return user
 
 
+def wishlist_visibility(owner):
+    return owner.list_settings.visibility if owner.list_settings else "public"
+
+
+def can_view_wishlist(owner, viewer):
+    visibility = wishlist_visibility(owner)
+    return is_owner(owner, viewer) or visibility == "public" or (
+        visibility == "authenticated" and viewer is not None)
+
+
+def check_wishlist_access(owner, viewer):
+    if not can_view_wishlist(owner, viewer):
+        if wishlist_visibility(owner) == "authenticated":
+            raise HTTPException(401, "Этот вишлист доступен только авторизованным посетителям")
+        raise HTTPException(404, "Вишлист не найден или закрыт владельцем")
+
+
 def resolve_owner(session, viewer, username=None):
     if username is None:
         if viewer is None:
@@ -115,6 +132,7 @@ def resolve_owner(session, viewer, username=None):
     owner = session.scalar(select(User).where(User.username == username.lower()))
     if owner is None:
         raise HTTPException(404, "Вишлист не найден")
+    check_wishlist_access(owner, viewer)
     return owner
 
 
@@ -143,6 +161,7 @@ def can_edit_offers(product, owner, viewer):
 
 def access_product(session, product, viewer, mode="read"):
     owner = product_owner(session, product)
+    check_wishlist_access(owner, viewer)
     if is_archived(product) and not is_owner(owner, viewer):
         raise HTTPException(404, "Желание не найдено")
     if mode == "owner" and not is_owner(owner, viewer):
@@ -163,6 +182,10 @@ def output_product(session, product, owner, viewer):
     result = product_output(product)
     result.owner_username = owner.username
     result.can_manage = is_owner(owner, viewer)
+    result.can_share = wishlist_visibility(owner) != "private" and not is_archived(product)
+    result.can_comment = bool(viewer and not is_archived(product))
+    result.comment_count = session.scalar(select(func.count(ProductComment.id)).where(
+        ProductComment.product_id == product.id))
     result.can_edit_offers = can_edit_offers(product, owner, viewer)
     # Не передаём ни флаг, ни имя резервирующего владельцу или гостю.
     if viewer and not result.can_manage and not is_archived(product):

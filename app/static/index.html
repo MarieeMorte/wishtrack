@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#28142f">
   <title>WishTrack — мой вишлист</title>
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("wishtrack-theme") === "dark" ? "dark" : "light"; } catch(e) { document.documentElement.dataset.theme = "light"; }</script>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/script.js" defer></script>
 </head>
@@ -19,6 +20,7 @@
       <button id="login-btn" class="button nav-button" type="button" hidden>Войти</button>
       <button id="register-btn" class="button gold" type="button" hidden>Регистрация</button>
       <button id="logout-btn" class="button nav-button" type="button" hidden>Выйти</button>
+      <button id="theme-toggle" class="button nav-button theme-toggle" type="button" aria-label="Тёмная тема" title="Тёмная тема">☾ <span>Тёмная тема</span></button>
     </nav>
   </div></header>
   <main class="shell">
@@ -38,6 +40,7 @@
     <section class="hero" id="hero">
       <div class="hero-content">
         <h1><span id="list-title" class="hero-title">Мой вишлист</span><span>.</span></h1>
+        <p id="visibility-status" class="visibility-status" hidden></p>
         <div class="summary">
           <span><strong id="product-count">—</strong> <span id="product-word">товаров</span></span>
           <span class="summary-dot">·</span>
@@ -70,8 +73,9 @@
         </div>
         <div class="section-head search-row">
           <label class="search">Поиск <input type="search" id="search" maxlength="150" placeholder="Название или описание"></label>
-          <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option><option value="priority">По приоритету</option><option value="archived_newest" id="archive-sort" hidden>Недавно исполненные</option></select></label>
+          <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option><option value="priority">По приоритету</option><option value="manual" id="manual-sort">Ручной порядок</option><option value="archived_newest" id="archive-sort" hidden>Недавно исполненные</option></select></label>
         </div>
+        <p id="manual-hint" class="manual-hint" hidden></p>
         <details id="filter-box" class="filter-box">
           <summary>Фильтры <span id="filter-count" hidden></span></summary>
           <div class="filters">

@@ -31,6 +31,9 @@ class Product(Base):
         lazy="selectin",
         uselist=False,
     )
+    manual_order: Mapped["ProductOrder | None"] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", uselist=False,
+    )
     price_history: Mapped[list["PricePoint"]] = relationship(
         back_populates="product",
         cascade="all, delete-orphan",
@@ -103,6 +106,34 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(256))
     require_login_for_offers: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+    list_settings: Mapped["UserListSettings | None"] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", uselist=False,
+    )
+
+
+class UserListSettings(Base):
+    """Настройки видимости в отдельной таблице; существующие пользователи публичны."""
+    __tablename__ = "user_list_settings"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    visibility: Mapped[str] = mapped_column(String(16), default="public")
+
+
+class ProductOrder(Base):
+    __tablename__ = "product_order"
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column()
+
+
+class ProductComment(Base):
+    __tablename__ = "product_comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LoginSession(Base):

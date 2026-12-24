@@ -17,17 +17,17 @@ from sqlalchemy.orm import Session
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
 from .images import decode_image
-from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, utc_now
+from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
-    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput,
+    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput,
 )
 
 from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
                    create_user, legacy_ids, resolve_owner, product_owner, access_product,
                    output_product, is_owner, is_archived, record_activity, user_output,
-                   hash_password, verify_password, SAFE_METHODS, clear_session_cookie)
+                   hash_password, verify_password, SAFE_METHODS, clear_session_cookie, can_view_wishlist, wishlist_visibility)
 from .backup import owned_products, export_list, import_list, BackupFile, MAX_BACKUP
 from .telegram_auth import (TelegramStartInput, TelegramRequestInput, SetPasswordInput,
                             bot_username, account_telegram, NO_PASSWORD, begin_challenge,
@@ -96,10 +96,11 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.2.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.3.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
+    comment_limiter = AuthLimiter()
     # Неверный логин и неверный пароль используют одинаковый дорогостоящий хеш.
     dummy_hash = hash_password("wishtrack-dummy-not-a-user")
 
@@ -207,6 +208,31 @@ def create_app(database_url=None):
         clear_session_cookie(response)
         clear_browser_cookie(response)
 
+    @app.put("/api/auth/profile", response_model=UserOutput)
+    def edit_profile(data: ProfileInput, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        user = session.scalar(select(User).where(User.id == viewer.id).with_for_update())
+        if not user:
+            raise HTTPException(401, "Войдите в аккаунт")
+        old_username = user.username
+        if data.username != old_username:
+            if session.scalar(select(User.id).where(User.username == data.username)) is not None:
+                raise HTTPException(409, "Этот логин уже занят")
+            # Логин в журнале связан с аккаунтом и не должен стать именем другого пользователя.
+            session.execute(update(Activity).where(Activity.actor == "@" + old_username)
+                            .values(actor="@" + data.username))
+        changed = user.username != data.username or user.display_name != data.display_name
+        user.username, user.display_name = data.username, data.display_name
+        if changed:
+            record_activity(session, user, user, "profile_updated", "Профиль")
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(409, "Этот логин уже занят") from None
+        return user_output(user)
+
+
     @app.get("/api/profile/{username}", response_model=UserOutput)
     def profile(username: str, request: Request, session: Session = Depends(get_session)):
         return user_output(resolve_owner(session, current_user(request, session), username))
@@ -214,7 +240,13 @@ def create_app(database_url=None):
     @app.put("/api/settings", response_model=UserOutput)
     def settings(data: SettingsInput, request: Request, session: Session = Depends(get_session)):
         user = require_user(request, session)
+        user = session.scalar(select(User).where(User.id == user.id).with_for_update())
         user.require_login_for_offers = data.require_login_for_offers
+        if data.visibility is not None:
+            if user.list_settings:
+                user.list_settings.visibility = data.visibility
+            else:
+                user.list_settings = UserListSettings(visibility=data.visibility)
         record_activity(session, user, user, "settings", "Настройки", "Изменены права посетителей")
         session.commit()
         return user_output(user)
@@ -281,7 +313,7 @@ def create_app(database_url=None):
             product = session.get(Product,reservation.product_id)
             if product and not is_archived(product):
                 owner = product_owner(session,product)
-                if not is_owner(owner,viewer):
+                if not is_owner(owner,viewer) and can_view_wishlist(owner,viewer):
                     result.append({"product_id":product.id,"name":product.name,
                                    "owner_username":owner.username,"created_at":aware(reservation.created_at)})
         return result
@@ -361,7 +393,7 @@ def create_app(database_url=None):
         stale_only: bool = False,
         session: Session = Depends(get_session),
     ):
-        if sort not in ("price_asc", "price_desc", "newest", "priority", "archived_newest"):
+        if sort not in ("price_asc", "price_desc", "newest", "priority", "archived_newest", "manual"):
             raise HTTPException(400, "Неизвестный тип сортировки")
         if min_price is not None and max_price is not None and min_price > max_price:
             raise HTTPException(400, "Минимальная цена не может быть выше максимальной")
@@ -387,6 +419,8 @@ def create_app(database_url=None):
             if max_price is not None and (p.min_price is None or p.min_price > max_price):
                 continue
             result.append(p)
+        if sort == "manual":
+            return sorted(result, key=lambda p: (p.manual_position is None, p.manual_position or 0, p.id))
         if sort == "newest":
             return result
         if sort == "archived_newest":
@@ -399,6 +433,24 @@ def create_app(database_url=None):
         unpriced = [p for p in result if p.min_price is None]
         priced.sort(key=lambda p: p.min_price, reverse=sort == "price_desc")
         return priced + unpriced
+
+    @app.put("/api/products/order", status_code=204)
+    def reorder_products(data: OrderInput, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        session.scalar(select(User.id).where(User.id == viewer.id).with_for_update())
+        products = {p.id: p for p in owned_products(session, viewer) if not is_archived(p)}
+        ids = data.product_ids
+        if len(ids) != len(products) or len(ids) != len(set(ids)) or set(ids) != set(products):
+            raise HTTPException(409, "Список изменился. Обновите страницу и повторите сортировку.")
+        for position, product_id in enumerate(ids):
+            p = products[product_id]
+            if p.manual_order:
+                p.manual_order.position = position
+            else:
+                p.manual_order = ProductOrder(position=position)
+        record_activity(session, viewer, viewer, "reordered", "Порядок желаний")
+        session.commit()
+
 
     @app.post("/api/products", response_model=ProductOutput, status_code=201)
     def create_product(request: Request, data: ProductCreateInput, session: Session = Depends(get_session)):
@@ -463,6 +515,7 @@ def create_app(database_url=None):
         preferences = preferences_for(product)
         if preferences.archived_at is None:
             preferences.archived_at = utc_now()
+            product.manual_order = None
             preferences.completed_price = data.completed_price
             reservation = session.get(Reservation,product.id)
             if reservation: session.delete(reservation)
@@ -483,6 +536,71 @@ def create_app(database_url=None):
         session.commit()
         session.refresh(product)
         return output_product(session,product,owner,viewer)
+
+    def comment_output(comment, author, owner, viewer, product):
+        own_comment = bool(viewer and viewer.id == comment.author_id)
+        return CommentOutput(id=comment.id, body=comment.body, author_username=author.username,
+            author_name=author.display_name, created_at=aware(comment.created_at),
+            edited_at=aware(comment.edited_at) if comment.edited_at else None,
+            can_edit=own_comment and not is_archived(product),
+            can_delete=own_comment or is_owner(owner, viewer))
+
+    @app.get("/api/products/{product_id}/comments", response_model=list[CommentOutput])
+    def comments(product_id: int, request: Request, limit: int = Query(30, ge=1, le=100),
+                 offset: int = Query(0, ge=0), session: Session = Depends(get_session)):
+        product = find_or_404(session, Product, product_id)
+        viewer = current_user(request, session)
+        owner = access_product(session, product, viewer)
+        rows = session.execute(select(ProductComment, User).join(User, User.id == ProductComment.author_id)
+            .where(ProductComment.product_id == product_id)
+            .order_by(ProductComment.created_at.desc(), ProductComment.id.desc()).offset(offset).limit(limit))
+        return [comment_output(c, author, owner, viewer, product) for c, author in rows]
+
+    @app.post("/api/products/{product_id}/comments", response_model=CommentOutput, status_code=201)
+    def add_comment(product_id: int, data: CommentInput, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        product = locked_product(session, product_id)
+        owner = access_product(session, product, viewer)
+        if is_archived(product):
+            raise HTTPException(403, "Архивное желание закрыто для новых комментариев")
+        comment_limiter.check(request)
+        comment = ProductComment(product_id=product.id, author_id=viewer.id, body=data.body)
+        session.add(comment)
+        record_activity(session, owner, viewer, "comment_created", product.name)
+        session.commit()
+        return comment_output(comment, viewer, owner, viewer, product)
+
+    @app.put("/api/products/{product_id}/comments/{comment_id}", response_model=CommentOutput)
+    def edit_comment(product_id: int, comment_id: int, data: CommentInput, request: Request,
+                     session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        product = locked_product(session, product_id)
+        owner = access_product(session, product, viewer)
+        comment = session.get(ProductComment, comment_id)
+        if not comment or comment.product_id != product_id:
+            raise HTTPException(404, "Комментарий не найден")
+        if comment.author_id != viewer.id or is_archived(product):
+            raise HTTPException(403, "Редактировать может только автор активного комментария")
+        if comment.body != data.body:
+            comment.body, comment.edited_at = data.body, utc_now()
+            record_activity(session, owner, viewer, "comment_updated", product.name)
+        session.commit()
+        return comment_output(comment, viewer, owner, viewer, product)
+
+    @app.delete("/api/products/{product_id}/comments/{comment_id}", status_code=204)
+    def remove_comment(product_id: int, comment_id: int, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        product = locked_product(session, product_id)
+        owner = access_product(session, product, viewer)
+        comment = session.get(ProductComment, comment_id)
+        if not comment or comment.product_id != product_id:
+            raise HTTPException(404, "Комментарий не найден")
+        if viewer.id != comment.author_id and not is_owner(owner, viewer):
+            raise HTTPException(403, "Удалить комментарий может автор или владелец желания")
+        session.delete(comment)
+        record_activity(session, owner, viewer, "comment_deleted", product.name)
+        session.commit()
+
 
     @app.get("/api/products/{product_id}/history", response_model=list[PricePointOutput])
     def history(request: Request, product_id: int, session: Session = Depends(get_session)):

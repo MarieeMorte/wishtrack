@@ -204,3 +204,16 @@ def test_delete_telegram_account_and_register_again(client):
     assert result.json()["user"]["username"]==username
     assert client.get("/api/auth/me").json()["telegram_linked"]
     assert client.get("/api/products").json()==[]
+
+
+def test_telegram_account_can_change_profile_without_losing_identity(client):
+    req=start(client);complete_bot(client,req)
+    assert finish(client,req).status_code==200
+    assert client.put("/api/auth/profile",json={"username":"new_alias","display_name":"Новое имя"}).status_code==200
+    assert client.get("/api/auth/me").json()["telegram_linked"]
+    assert client.post("/api/auth/logout").status_code==204
+    req=start(client);complete_bot(client,req)
+    result=finish(client,req)
+    assert result.status_code==200
+    assert result.json()["user"]["username"]=="new_alias"
+    assert result.json()["user"]["display_name"]=="Новое имя"

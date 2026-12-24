@@ -8,7 +8,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from .models import Product, ProductOwner, ProductImage, ProductPreferences, Offer, PricePoint
+from .models import Product, ProductOwner, ProductImage, ProductPreferences, Offer, PricePoint, ProductOrder
 from .schemas import ProductCreateInput, OfferInput, ArchiveInput, aware, marketplace_for
 from .images import decode_image
 
@@ -44,9 +44,14 @@ def owned_products(session, user):
                            .where(ProductOwner.user_id == user.id).order_by(Product.id.desc())).all()
 
 
+def manual_key(product):
+    order = product.manual_order
+    return (order is None, order.position if order else 0, product.id)
+
+
 def export_list(session, user):
     products = []
-    for p in owned_products(session, user):
+    for p in sorted(owned_products(session, user), key=manual_key):
         pref = p.preferences
         points = session.scalars(select(PricePoint).where(PricePoint.product_id == p.id)
                                  .order_by(PricePoint.recorded_at, PricePoint.id))
@@ -64,12 +69,24 @@ def export_list(session, user):
 
 def import_list(session, user, backup):
     from fastapi import HTTPException
+    # Порядок массива в JSON соответствует ручному порядку. Новые желания идут после прежних.
+    existing = sorted((p for p in owned_products(session, user)
+                       if not (p.preferences and p.preferences.archived_at)), key=manual_key)
+    for position, product in enumerate(existing):
+        if product.manual_order:
+            product.manual_order.position = position
+        else:
+            product.manual_order = ProductOrder(position=position)
+    next_position = len(existing)
     for item in backup.products:
         if len({o.id for o in item.offers}) != len(item.offers):
             raise HTTPException(422, "Повторяющиеся идентификаторы предложений в файле")
         product = Product(name=item.name, description=item.description, created_at=aware(item.created_at),
                           preferences=ProductPreferences(priority=item.priority, archived_at=item.archived_at,
                             completed_price=item.completed_price if item.archived_at else None))
+        if not item.archived_at:
+            product.manual_order = ProductOrder(position=next_position)
+            next_position += 1
         if item.image_data:
             product.image = ProductImage(data=decode_image(item.image_data), revision=uuid4().hex)
         product.offers = [Offer(url=str(o.url), marketplace=marketplace_for(str(o.url)), price=o.price,

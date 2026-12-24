@@ -5,6 +5,8 @@ const confirmDialog = $("confirm-dialog");
 const form = $("form");
 const expanded = new Set();
 const historyExpanded = new Set();
+const commentsExpanded = new Set();
+const commentDrafts = new Map();
 const historySelection = new Map();
 const priorityNames = {high:"Очень хочу", normal:"Хочу", low:"Когда-нибудь"};
 const detailMatch = /^\/wish\/(\d+)\/?$/.exec(location.pathname);
@@ -20,6 +22,8 @@ function ownerQuery(query = new URLSearchParams()) {
   return query;
 }
 let view = "active";
+let activeSort = "price_asc";
+let savingOrder = false;
 let searchTimer = null;
 let saveAction = null;
 let pasteImageAction = null;
@@ -66,7 +70,9 @@ async function api(path, method = "GET", data) {
     const body = await response.json().catch(() => ({}));
     let detail = body.detail;
     if (Array.isArray(detail)) detail = detail.map(x => x.msg).join("; ");
-    throw new Error(detail || "Ошибка сервера (" + response.status + ")");
+    const error = new Error(detail || "Ошибка сервера (" + response.status + ")");
+    error.status = response.status;
+    throw error;
   }
   return response.status === 204 ? null : response.json();
 }
@@ -429,6 +435,8 @@ function drawHistoryChart(canvas, points) {
   const ctx=canvas.getContext("2d");
   if (!ctx) return;
   ctx.scale(ratio,ratio);
+  const dark=document.documentElement.dataset.theme==="dark";
+  const chartGrid=dark?"#503c50":"#e9e0e5", chartText=dark?"#c5b3c5":"#716771", chartLine=dark?"#e28da9":"#862B4A";
   const vals = points.map(p=>Number(p.price));
   let low = Math.min(...vals), high=Math.max(...vals);
   const pad = Math.max((high-low)*.15, high*.045, 1);
@@ -441,9 +449,9 @@ function drawHistoryChart(canvas, points) {
   ctx.textBaseline="middle";
   for(let i=0;i<3;i++) {
     const v=low+(high-low)*i/2, yy=y(v);
-    ctx.strokeStyle="#e9e0e5";ctx.lineWidth=1;
+    ctx.strokeStyle=chartGrid;ctx.lineWidth=1;
     ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
-    ctx.fillStyle="#716771";
+    ctx.fillStyle=chartText;
     ctx.fillText(new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(v)+" ₽",left-6,yy,left-10);
   }
   const gradient=ctx.createLinearGradient(0,top,0,h-bottom);
@@ -452,14 +460,14 @@ function drawHistoryChart(canvas, points) {
   vals.forEach((v,i)=>ctx.lineTo(x(i),y(v)));
   ctx.lineTo(x(vals.length-1),h-bottom);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
   ctx.beginPath(); vals.forEach((v,i)=>i?ctx.lineTo(x(i),y(v)):ctx.moveTo(x(i),y(v)));
-  ctx.strokeStyle="#862B4A";ctx.lineWidth=2.5;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
+  ctx.strokeStyle=chartLine;ctx.lineWidth=2.5;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
   vals.forEach((v,i)=>{
     ctx.beginPath();ctx.arc(x(i),y(v),3.7,0,Math.PI*2);ctx.fillStyle="#D6B05D";ctx.fill();
-    ctx.strokeStyle="#862B4A";ctx.lineWidth=1.2;ctx.stroke();
+    ctx.strokeStyle=chartLine;ctx.lineWidth=1.2;ctx.stroke();
   });
   const start = new Date(points[0].recorded_at).toLocaleDateString("ru-RU");
   const end = new Date(points.at(-1).recorded_at).toLocaleDateString("ru-RU");
-  ctx.fillStyle="#716771";ctx.textBaseline="top";
+  ctx.fillStyle=chartText;ctx.textBaseline="top";
   ctx.textAlign="left";ctx.fillText(start,left,h-bottom+8);
   ctx.textAlign="right";ctx.fillText(end,w-right,h-bottom+8);
 }
@@ -537,9 +545,74 @@ async function loadHistory(product, panel) {
   }
 }
 
+async function loadComments(product,panel){
+  const list=el("div","comments-list");
+  const heading=el("h4","","Комментарии");
+  const controls=el("div","comments-heading");controls.append(heading);
+  const error=el("p","form-error");error.hidden=true;
+  const more=button("Показать ещё",async()=>{await next();},"outline");
+  let offset=0;
+  let loading=false;
+  async function next(){
+    if(loading)return;
+    loading=true;more.disabled=true;
+    try{
+      const rows=await api("/products/"+product.id+"/comments?limit=30&offset="+offset);
+      if(!panel.isConnected||panel.hidden)return;
+      if(!offset&&!rows.length)list.append(el("p","no-offers","Комментариев пока нет."));
+      for(const comment of rows){
+        const item=el("article","comment");
+        const meta=el("div","comment-meta");
+        meta.append(el("strong","",comment.author_name),el("span","comment-handle","@"+comment.author_username),
+                    el("time","",dateTime(comment.created_at)+(comment.edited_at?" · изменён":"")));
+        const actions=el("div","comment-actions");
+        const path="/products/"+product.id+"/comments/"+comment.id;
+        if(comment.can_edit)actions.append(button("Изменить",()=>{
+          const body=field({label:"Комментарий",multiline:true,required:true,maxLength:1000,value:comment.body});
+          beginForm("Изменить комментарий",[body.wrapper],async()=>{
+            await api(path,"PUT",{body:body.input.value});
+          });
+        },"quiet"));
+        if(comment.can_delete)actions.append(button("Удалить",()=>askDelete(path,"Удалить комментарий?","Комментарий будет удалён без возможности восстановления."),"quiet danger"));
+        item.append(meta,el("p","comment-text",comment.body),actions);
+        list.append(item);
+      }
+      offset+=rows.length;more.hidden=rows.length<30;
+    }catch(e){error.hidden=false;error.textContent=e.message;}
+    finally{loading=false;more.disabled=false;}
+  }
+  panel.replaceChildren(controls);
+  if(product.can_comment){
+    const form=el("form","comment-form");
+    const body=field({label:"Оставить комментарий",multiline:true,required:true,maxLength:1000,
+      placeholder:"Напиши совет, вопрос или уточнение…",value:commentDrafts.get(product.id)||""});
+    const submit=el("button","button red","Отправить");submit.type="submit";
+    body.input.addEventListener("input",()=>commentDrafts.set(product.id,body.input.value));
+    form.append(body.wrapper,submit);
+    form.addEventListener("submit",async e=>{
+      e.preventDefault();if(submit.disabled)return;
+      submit.disabled=true;error.hidden=true;
+      try{
+        await api("/products/"+product.id+"/comments","POST",{body:body.input.value});
+        commentDrafts.delete(product.id);await load();
+      }catch(e){error.hidden=false;error.textContent=e.message;}
+      finally{submit.disabled=false;}
+    });
+    panel.append(form);
+  }else if(!user&&!product.archived_at){
+    const hint=el("div","comment-login");
+    hint.append(el("span","","Войди, чтобы оставить комментарий."),button("Войти",()=>authForm(false),"outline"));
+    panel.append(hint);
+  }
+  panel.append(error,list,more);
+  more.hidden=true;
+  await next();
+}
+
 function renderProduct(product) {
   const archived=Boolean(product.archived_at);
   const card = el("article", "product"+(archived?" archived":""));
+  card.dataset.productId=String(product.id);
   const top = el("div", "product-top");
   const info = el("div", "product-info");
   const titleRow=el("div","title-row");
@@ -557,7 +630,7 @@ function renderProduct(product) {
     archived?button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"outline"):button("Исполнено",()=>archiveForm(product),"outline"),
     button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "quiet danger"),
   );
-  if(!archived) controls.append(button("Поделиться",()=>shareProduct(product),"share-button"));
+  if(product.can_share) controls.append(button("Поделиться",()=>shareProduct(product),"share-button"));
   if(product.reservation_status==="free") controls.append(button("Зарезервировать подарок",async()=>{await api("/products/"+product.id+"/reserve","POST");await load();},"outline reserve-button"));
   if(product.reservation_status==="mine") controls.append(button("Снять мой резерв",async()=>{await api("/products/"+product.id+"/reserve","DELETE");await load();},"outline reserve-button"));
   if(product.reservation_status==="reserved") info.append(el("p","reserved-label","Подарок уже зарезервирован"));
@@ -565,6 +638,9 @@ function renderProduct(product) {
   if(!user && !product.can_manage && !archived) controls.append(button("Войти, чтобы зарезервировать",()=>authForm(false),"quiet"));
   if(!product.can_edit_offers && !archived && !user) info.append(el("p","upload-help","Для редактирования предложений требуется вход."));
 
+  const commentsToggle=el("button","button outline","Комментарии ("+product.comment_count+")");
+  commentsToggle.type="button";commentsToggle.setAttribute("aria-controls","comments-"+product.id);
+  controls.append(commentsToggle);
   info.append(controls);
   const priceArea = el("div","price-area");
   const priceBlock = el("div");
@@ -607,7 +683,22 @@ function renderProduct(product) {
     if(historyExpanded.has(product.id))historyExpanded.delete(product.id);else historyExpanded.add(product.id);
     updateHistory();
   });
-  card.append(top,panel,historyPanel);
+  const commentsPanel=el("section","comments-panel");
+  commentsPanel.id="comments-"+product.id;
+  commentsPanel.setAttribute("aria-label","Комментарии: "+product.name);
+  function updateComments(){
+    const open=commentsExpanded.has(product.id);
+    commentsPanel.hidden=!open;commentsToggle.setAttribute("aria-expanded",String(open));
+    if(open&&commentsPanel.isConnected)loadComments(product,commentsPanel);
+  }
+  commentsToggle.addEventListener("click",()=>{
+    if(commentsExpanded.has(product.id))commentsExpanded.delete(product.id);else commentsExpanded.add(product.id);
+    updateComments();
+  });
+  card.append(top,panel,historyPanel,commentsPanel);
+  commentsPanel.hidden=!commentsExpanded.has(product.id);
+  commentsToggle.setAttribute("aria-expanded",String(!commentsPanel.hidden));
+  if(!commentsPanel.hidden)requestAnimationFrame(()=>{if(commentsPanel.isConnected)loadComments(product,commentsPanel);});
   updateExpanded();historyPanel.hidden=!historyExpanded.has(product.id);
   historyToggle.setAttribute("aria-expanded",String(!historyPanel.hidden));
   if(!historyPanel.hidden) requestAnimationFrame(()=>{if(historyPanel.isConnected)loadHistory(product,historyPanel);});
@@ -631,9 +722,89 @@ function renderSummary(summary) {
 function hasFilters() {
   return $("search").value.trim()||$("priority-filter").value||$("market-filter").value||$("min-price").value||$("max-price").value||$("stale-filter").checked;
 }
+function manualMode(){
+  return ownsList&&!detailId&&view==="active"&&$("sort").value==="manual"&&!hasFilters();
+}
+function updateManualHint(){
+  const show=ownsList&&!detailId&&view==="active"&&$("sort").value==="manual";
+  $("manual-hint").hidden=!show;
+  $("manual-hint").textContent=hasFilters()?"Для изменения порядка сбрось поиск и фильтры.":"Перетаскивай желания за ⠿ или используй стрелки. Порядок сохраняется автоматически.";
+}
+function orderIds(){return [...root.querySelectorAll(":scope > .product")].map(e=>Number(e.dataset.productId));}
+async function saveManualOrder(ids){
+  if(savingOrder||!manualMode())return;
+  const previous=orderIds();
+  if(ids.join(",")===previous.join(","))return;
+  savingOrder=true;root.classList.add("order-saving");
+  try{await api("/products/order","PUT",{product_ids:ids});await load();}
+  catch(error){await load();notify(error.message);}
+  finally{savingOrder=false;root.classList.remove("order-saving");}
+}
+function moveBy(id,delta){
+  const ids=orderIds(), index=ids.indexOf(id), next=index+delta;
+  if(index<0||next<0||next>=ids.length)return;
+  [ids[index],ids[next]]=[ids[next],ids[index]];
+  return saveManualOrder(ids);
+}
+function reorderBar(card,product,index,total){
+  const bar=el("div","reorder-bar");
+  const grip=el("button","drag-grip");
+  grip.type="button";grip.title="Перетащить желание";grip.setAttribute("aria-label","Перетащить "+product.name);
+  grip.append(el("span","","⠿"),el("span","","Перетащить"));
+  const up=button("↑",()=>moveBy(product.id,-1),"quiet order-arrow");
+  const down=button("↓",()=>moveBy(product.id,1),"quiet order-arrow");
+  up.disabled=index===0;down.disabled=index===total-1;
+  up.setAttribute("aria-label","Переместить выше: "+product.name);
+  down.setAttribute("aria-label","Переместить ниже: "+product.name);
+  grip.addEventListener("pointerdown",e=>{
+    if(savingOrder||!manualMode()||e.button!==0)return;
+    e.preventDefault();grip.setPointerCapture(e.pointerId);
+    const startX=e.clientX,startY=e.clientY;
+    let x=startX,y=startY,target=null,after=false,moved=false,raf=0;
+    const clearTarget=()=>{if(target){target.classList.remove("drop-before","drop-after");target=null;}};
+    function locate(){
+      const candidate=document.elementFromPoint(x,y)?.closest(".product");
+      clearTarget();
+      if(candidate&&candidate!==card&&candidate.parentElement===root){
+        target=candidate;
+        const rect=target.getBoundingClientRect();after=y>(rect.top+rect.bottom)/2;
+        target.classList.add(after?"drop-after":"drop-before");
+      }
+    }
+    function scroll(){
+      if(!moved)return;
+      if(y<65)window.scrollBy(0,-12);else if(y>innerHeight-65)window.scrollBy(0,12);
+      locate();raf=requestAnimationFrame(scroll);
+    }
+    function move(event){
+      x=event.clientX;y=event.clientY;
+      if(!moved&&Math.hypot(x-startX,y-startY)>5){moved=true;card.classList.add("dragging");scroll();}
+      if(moved)locate();
+    }
+    function stop(event){
+      grip.removeEventListener("pointermove",move);grip.removeEventListener("pointerup",stop);
+      grip.removeEventListener("pointercancel",stop);grip.removeEventListener("lostpointercapture",stop);
+      cancelAnimationFrame(raf);
+      const targetId=target&&Number(target.dataset.productId), insertAfter=after;
+      clearTarget();card.classList.remove("dragging");
+      if(grip.hasPointerCapture(e.pointerId))grip.releasePointerCapture(e.pointerId);
+      if(event.type==="pointerup"&&moved&&targetId&&manualMode()){
+        const ids=orderIds().filter(id=>id!==product.id);
+        const index=ids.indexOf(targetId);
+        if(index!==-1){ids.splice(index+(insertAfter?1:0),0,product.id);saveManualOrder(ids);}
+      }
+    }
+    grip.addEventListener("pointermove",move);grip.addEventListener("pointerup",stop);
+    grip.addEventListener("pointercancel",stop);grip.addEventListener("lostpointercapture",stop);
+  });
+  const arrows=el("div","order-arrows");arrows.append(up,down);
+  bar.append(grip,arrows);card.prepend(bar);
+}
+
 function render(products) {
   stopChart(root);
   root.replaceChildren();
+  updateManualHint();
   if (!products.length) {
     const empty = el("div", "empty");
     if(detailId){empty.append(el("h3","","Желание не найдено"),el("p","","Возможно, товар был удалён."));}
@@ -641,7 +812,11 @@ function render(products) {
     else if(view==="archived")empty.append(el("h3","","Архив пока пуст"),el("p","","После исполнения желания отметь его в карточке товара."));
     else {empty.append(el("h3", "", "Вишлист пока пуст"));if(ownsList)empty.append(el("p","","Добавь первый товар, ссылки и цены."),button("＋ Добавить товар", () => productForm(), "red"));}
     root.append(empty);
-  } else for (const product of products) root.append(renderProduct(product));
+  } else products.forEach((product,index)=>{
+    const card=renderProduct(product);
+    if(manualMode()&&products.length>1&&product.can_manage)reorderBar(card,product,index,products.length);
+    root.append(card);
+  });
 }
 function resetFilters() {
   for(const id of ["search","priority-filter","market-filter","min-price","max-price"])$(id).value="";
@@ -656,7 +831,8 @@ function switchView(next) {
   $("active-tab").setAttribute("aria-pressed",String(view==="active"));
   $("archive-tab").setAttribute("aria-pressed",String(view==="archived"));
   $("archive-sort").hidden=view!=="archived";
-  $("sort").value=view==="archived"?"archived_newest":"price_asc";
+  $("manual-sort").hidden=view==="archived";
+  $("sort").value=view==="archived"?"archived_newest":activeSort;
   resetFilters();
 }
 function filtersQuery(){
@@ -691,7 +867,10 @@ async function load() {
   } catch (error) {
     if (id !== loadId) return;
     if(detailId){render([]);notify(error.message);}
-    else notify(error.message);
+    else{
+      if(error.status===401||error.status===404){root.replaceChildren();$("hero").hidden=true;$("list-controls").hidden=true;$("owner-tools").hidden=true;}
+      notify(error.message);
+    }
   }
 }
 function scheduleLoad(){clearTimeout(searchTimer);searchTimer=setTimeout(load,220);}
@@ -704,7 +883,14 @@ if(detailId){
   $("archive-tab").addEventListener("click",()=>switchView("archived"));
   $("reset-filters").addEventListener("click",resetFilters);
   for(const id of ["search","min-price","max-price"])$(id).addEventListener("input",scheduleLoad);
-  for(const id of ["sort","priority-filter","market-filter","stale-filter"])$(id).addEventListener("change",load);
+  for(const id of ["priority-filter","market-filter","stale-filter"])$(id).addEventListener("change",load);
+  $("sort").addEventListener("change",()=>{
+    if(view==="active"){
+      activeSort=$("sort").value;
+      try{localStorage.setItem("wishtrack-sort:"+(profile?.username||""),activeSort);}catch(e){}
+    }
+    load();
+  });
 }
 function authForm(register) {
   const username=field({label:"Логин",required:true,maxLength:32,placeholder:"Например, dasha"});
@@ -806,12 +992,49 @@ function firstPasswordForm(){
     await api("/auth/password","POST",{password:pass.input.value});hasPassword=true;
   });
 }
+function privacyUi(){
+  const labels={public:"Публичный — по ссылке",authenticated:"Только авторизованные посетители",private:"Только я"};
+  const status=$("visibility-status");
+  status.hidden=!ownsList||user.visibility==="public";
+  status.textContent=ownsList?"Доступ: "+(labels[user.visibility]||labels.public):"";
+  $("share-list").hidden=ownsList&&user.visibility==="private";
+}
+function profileForm(){
+  dialog.close();
+  const name=field({label:"Имя",value:user.display_name,required:true,maxLength:80});
+  const username=field({label:"Логин",value:user.username,required:true,maxLength:32});
+  username.input.pattern="[A-Za-z0-9_]{3,32}";
+  username.input.autocomplete="username";
+  beginForm("Редактировать профиль",[name.wrapper,username.wrapper,
+    el("p","upload-help","Логин — от 3 до 32 латинских букв, цифр или подчёркиваний. При его смене ссылка на вишлист изменится. Ссылки на отдельные желания останутся прежними.")
+  ],async()=>{
+    user=await api("/auth/profile","PUT",{username:username.input.value,display_name:name.input.value});
+    location.replace("/");
+  });
+}
 function settingsForm() {
+  const profileBlock=el("section","telegram-settings");
+  profileBlock.append(el("h3","","Профиль"),el("p","profile-summary",user.display_name+" · @"+user.username),
+                      button("Изменить имя и логин",profileForm,"outline"));
+  const visibilityLabel=el("label","","Кто может видеть вишлист");
+  const visibility=document.createElement("select");
+  for(const [value,title] of [["public","Все, у кого есть ссылка"],["authenticated","Только авторизованные посетители"],["private","Только я"]]){
+    const option=el("option","",title);option.value=value;visibility.append(option);
+  }
+  visibility.value=user.visibility||"public";visibilityLabel.append(visibility);
+  const visibilityHint=el("p","upload-help");
+  function visibilityHelp(){
+    visibilityHint.textContent=visibility.value==="private"?"Список, отдельные желания, комментарии, фото и история цен закрыты для остальных пользователей.":visibility.value==="authenticated"?"Открыть список и отдельные желания можно только после входа.":"Любой, у кого есть ссылка, может просмотреть активные желания.";
+  }
+  visibility.addEventListener("change",visibilityHelp);visibilityHelp();
   const label=el("label","setting-option");
   const check=document.createElement("input");check.type="checkbox";check.checked=user.require_login_for_offers;
-  const text=el("div");text.append(el("strong","","Только авторизованные посетители"),el("p","upload-help","Если включено, гости смогут смотреть желания, но не смогут изменять, добавлять, подтверждать или удалять предложения."));
+  const text=el("div");text.append(el("strong","","Только авторизованные посетители"),el("p","upload-help","Если включено, только вошедшие в аккаунт посетители смогут добавлять, менять, подтверждать или удалять предложения. На публичность списка это не влияет."));
   label.append(check,text);
-  const nodes=[label];
+  const accessBlock=el("section","telegram-settings");
+  accessBlock.append(el("h3","","Доступ к вишлисту"),visibilityLabel,visibilityHint,label,
+    el("p","upload-help","Комментарии могут оставлять только авторизованные пользователи."));
+  const nodes=[profileBlock,accessBlock];
   if(telegramEnabled || telegramLinked){
     const block=el("section","telegram-settings");
     block.append(el("h3","","Telegram"),el("p","upload-help",telegramLinked?"Telegram привязан. Теперь можно входить через бота.":"Привяжи Telegram к этому аккаунту, чтобы сохранить свой вишлист и входить без пароля."));
@@ -824,7 +1047,8 @@ function settingsForm() {
                 button("Удалить аккаунт",deleteAccountForm,"outline danger"));
   nodes.push(danger);
   beginForm("Настройки",nodes,async()=>{
-    user=await api("/settings","PUT",{require_login_for_offers:check.checked});
+    user=await api("/settings","PUT",{require_login_for_offers:check.checked,visibility:visibility.value});
+    profile=user;privacyUi();
   });
 }
 function deleteAccountForm(){
@@ -834,7 +1058,7 @@ function deleteAccountForm(){
   confirmation.input.autocomplete="off";
   confirmation.input.spellcheck=false;
   beginForm("Удалить аккаунт?",[
-    el("p","account-delete-warning","Это действие нельзя отменить. Будут удалены твой вишлист, предложения, цены, изображения, архив, журнал действий и резервы. Все сеансы завершатся, а Telegram будет отвязан."),
+    el("p","account-delete-warning","Это действие нельзя отменить. Будут удалены твой вишлист, предложения, цены, изображения, архив, комментарии, журнал действий и резервы. Все сеансы завершатся, а Telegram будет отвязан."),
     el("p","upload-help","При необходимости сначала сохрани резервную копию через «Экспорт и импорт». После удаления можно зарегистрироваться заново."),
     confirmation.wrapper
   ],async()=>{
@@ -860,7 +1084,7 @@ async function statsPanel() {
   progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
   showPanel("Статистика",[grid,progress,barGroup("Приоритет активных желаний",Object.entries(stats.priority).map(([k,v])=>[priorityNames[k],v])),barGroup("Предложения по магазинам",Object.entries(stats.shops))]);
 }
-const activityLabels={product_created:"Желание добавлено",product_updated:"Желание изменено",product_deleted:"Желание удалено",offer_created:"Предложение добавлено",offer_updated:"Предложение изменено",offer_deleted:"Предложение удалено",offer_confirmed:"Цена подтверждена",archived:"Желание исполнено",restored:"Желание восстановлено",settings:"Настройки изменены",import:"Импорт"};
+const activityLabels={product_created:"Желание добавлено",product_updated:"Желание изменено",product_deleted:"Желание удалено",offer_created:"Предложение добавлено",offer_updated:"Предложение изменено",offer_deleted:"Предложение удалено",offer_confirmed:"Цена подтверждена",archived:"Желание исполнено",restored:"Желание восстановлено",settings:"Настройки изменены",import:"Импорт",profile_updated:"Профиль изменён",reordered:"Изменён порядок желаний",comment_created:"Комментарий добавлен",comment_updated:"Комментарий изменён",comment_deleted:"Комментарий удалён"};
 async function activityPanel(){
   const list=el("div","activity-list");let offset=0;
   const more=button("Показать ещё",async()=>{await next();},"outline");
@@ -891,7 +1115,7 @@ function backupPanel(){
     const body=await response.json();if(!response.ok){result.textContent=body.detail||"Не удалось импортировать";return;}
     result.textContent="Добавлено желаний: "+body.imported;input.value="";await load();
   },"red");
-  showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, архив и историю цен. Аккаунты, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
+  showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, ручной порядок, архив и историю цен. Аккаунты, комментарии, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
 }
 async function reservationsPanel(){
   const rows=await api("/reservations"),list=el("div","activity-list");
@@ -905,6 +1129,21 @@ async function reservationsPanel(){
   if(!rows.length)list.append(el("p","upload-help","У тебя пока нет зарезервированных подарков."));
   showPanel("Мои резервы",[list]);
 }
+function syncTheme(){
+  const dark=document.documentElement.dataset.theme==="dark";
+  $("theme-toggle").replaceChildren(el("span","theme-icon",dark?"☀":"☾"),el("span","theme-label",dark?"Светлая тема":"Тёмная тема"));
+  $("theme-toggle").setAttribute("aria-label",dark?"Светлая тема":"Тёмная тема");
+  $("theme-toggle").title=dark?"Светлая тема":"Тёмная тема";
+  $("theme-toggle").setAttribute("aria-pressed",String(dark));
+}
+syncTheme();
+$("theme-toggle").addEventListener("click",()=>{
+  const theme=document.documentElement.dataset.theme==="dark"?"light":"dark";
+  document.documentElement.dataset.theme=theme;
+  try{localStorage.setItem("wishtrack-theme",theme);}catch(e){}
+  syncTheme();
+  for(const canvas of document.querySelectorAll(".history-chart"))drawHistoryChart(canvas,chartData.get(canvas));
+});
 function wireAccount(){
   $("account-nav").hidden=false;
   $("login-btn").hidden=!!user;$("register-btn").hidden=!!user||setupRequired;
@@ -933,6 +1172,10 @@ async function initialize(){
     if(!detailId){
       profile=profileUsername?await api("/profile/"+encodeURIComponent(profileUsername)):user;
       ownsList=!!user && user.username===profile.username;
+      activeSort=ownsList?"price_asc":"manual";
+      try{const saved=localStorage.getItem("wishtrack-sort:"+profile.username);if(["manual","price_asc","price_desc","newest","priority"].includes(saved))activeSort=saved;}catch(e){}
+      $("sort").value=activeSort;
+      privacyUi();
       $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
       $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
       document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;

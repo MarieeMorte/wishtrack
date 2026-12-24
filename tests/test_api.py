@@ -563,3 +563,161 @@ def test_delete_account_cascades_and_preserves_other_users(client):
     register(client)
     assert client.get("/api/products").json()==[]
     assert client.get("/api/auth/me").json()["user"]["require_login_for_offers"] is True
+
+
+def test_visibility_enforced_on_all_public_data_and_actions(client):
+    item=client.post("/api/products",json={"name":"Закрываемое желание","image_data":make_image_data(),
+        "offers":[{"url":"https://ozon.ru/item","price":500}]}).json()
+    pid=item["id"];oid=item["offers"][0]["id"]
+    guest=TestClient(client.app,headers=HEADERS)
+    other=visitor(client,"reader")
+    assert client.get("/api/auth/me").json()["user"]["visibility"]=="public"
+    assert guest.get("/api/profile/dasha").status_code==200
+    assert other.post(f"/api/products/{pid}/reserve").status_code==200
+    assert other.post(f"/api/products/{pid}/comments",json={"body":"Совет"}).status_code==201
+    paths=["/api/profile/dasha","/api/products?username=dasha","/api/summary?username=dasha",
+           f"/api/products/{pid}",f"/api/products/{pid}/image",f"/api/products/{pid}/history",
+           f"/api/products/{pid}/comments"]
+    assert client.put("/api/settings",json={"require_login_for_offers":False,"visibility":"authenticated"}).status_code==200
+    for path in paths:
+        assert guest.get(path).status_code==401,path
+        assert other.get(path).status_code==200,path
+    assert guest.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item","price":10}).status_code==401
+    assert client.put("/api/settings",json={"require_login_for_offers":False,"visibility":"private"}).json()["visibility"]=="private"
+    for path in paths:
+        assert guest.get(path).status_code==404,path
+        assert other.get(path).status_code==404,path
+        assert client.get(path).status_code==200,path
+    assert not client.get(f"/api/products/{pid}").json()["can_share"]
+    assert other.get("/api/reservations").json()==[]
+    assert other.post(f"/api/products/{pid}/offers",json={"url":"https://ozon.ru/item","price":10}).status_code==404
+    assert other.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item","price":10}).status_code==404
+    assert guest.post(f"/api/offers/{oid}/confirm").status_code==404
+    assert other.delete(f"/api/offers/{oid}").status_code==404
+    assert other.post(f"/api/products/{pid}/comments",json={"body":"Нет доступа"}).status_code==404
+    assert other.post(f"/api/products/{pid}/reserve").status_code==404
+    assert client.put("/api/settings",json={"require_login_for_offers":True}).json()["visibility"]=="private"
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"public"}).status_code==200
+    for path in paths:assert guest.get(path).status_code==200,path
+    assert other.get("/api/reservations").json()[0]["product_id"]==pid
+
+
+def test_comments_permissions_archive_and_delete(client):
+    pid=product(client,"Желание");another_pid=product(client,"Другое желание")
+    guest=TestClient(client.app,headers=HEADERS)
+    author=visitor(client,"writer")
+    stranger=visitor(client,"stranger")
+    path=f"/api/products/{pid}/comments"
+    assert guest.get(path).json()==[]
+    assert guest.post(path,json={"body":"Гость"}).status_code==401
+    assert author.post(path,json={"body":"  "}).status_code==422
+    assert author.post(path,json={"body":"a"*1001}).status_code==422
+    result=author.post(path,json={"body":"  <script>текст</script>  "})
+    assert result.status_code==201,result.text
+    comment=result.json();cid=comment["id"];endpoint=f"{path}/{cid}"
+    assert comment["body"]=="<script>текст</script>" and comment["can_edit"] and comment["can_delete"]
+    assert guest.get(path).json()[0]["can_delete"] is False
+    assert client.get(path).json()[0]["can_delete"] and not client.get(path).json()[0]["can_edit"]
+    assert guest.get(f"/api/products/{pid}").json()["comment_count"]==1
+    assert not guest.get(f"/api/products/{pid}").json()["can_comment"]
+    assert stranger.delete(endpoint).status_code==403
+    assert stranger.put(endpoint,json={"body":"Замена"}).status_code==403
+    assert client.put(endpoint,json={"body":"Замена"}).status_code==403
+    assert author.put(f"/api/products/{another_pid}/comments/{cid}",json={"body":"Не тот товар"}).status_code==404
+    edited=author.put(endpoint,json={"body":"Исправленный текст"})
+    assert edited.json()["edited_at"] is not None
+    own_reply=client.post(path,json={"body":"Спасибо!"})
+    assert own_reply.status_code==201
+    assert client.delete(endpoint).status_code==204
+    assert len(guest.get(path).json())==1
+    assert client.post(f"/api/products/{pid}/archive",json={}).status_code==200
+    assert author.get(path).status_code==404
+    assert client.post(path,json={"body":"Нет новых"}).status_code==403
+    assert not client.get(f"/api/products/{pid}").json()["can_comment"]
+    assert client.get(path).json()[0]["body"]=="Спасибо!"
+    assert client.delete(f"/api/products/{pid}").status_code==204
+    from app.models import ProductComment
+    from sqlalchemy import select
+    with Session(client.app.state.engine) as session:
+        assert not session.scalars(select(ProductComment).where(ProductComment.product_id==pid)).all()
+    # Удаление автора удаляет его комментарии в чужих вишлистах.
+    assert author.post(f"/api/products/{another_pid}/comments",json={"body":"В гостях"}).status_code==201
+    assert author.request("DELETE","/api/auth/account",json={"username":"writer"}).status_code==204
+    assert client.get(f"/api/products/{another_pid}/comments").json()==[]
+
+
+def test_manual_order_ownership_and_backup(client):
+    ids=[product(client,name) for name in ("Альфа","Бета","Гамма")]
+    guest=TestClient(client.app,headers=HEADERS)
+    other=visitor(client,"order_reader")
+    other_id=product(other,"Чужое")
+    order=[ids[2],ids[0],ids[1]]
+    endpoint="/api/products/order"
+    assert guest.put(endpoint,json={"product_ids":order}).status_code==401
+    assert other.put(endpoint,json={"product_ids":order}).status_code==409
+    assert client.put(endpoint,json={"product_ids":[ids[0],ids[0],ids[1]]}).status_code==409
+    assert client.put(endpoint,json={"product_ids":[ids[0],ids[1],other_id]}).status_code==409
+    assert client.put(endpoint,json={"product_ids":order}).status_code==204
+    def list_ids(c,query=""):
+        return [p["id"] for p in c.get("/api/products?sort=manual"+query).json()]
+    assert list_ids(client)==order
+    assert list_ids(guest,"&username=dasha")==order
+    assert list_ids(client,"&q=Бета")==[ids[1]]
+    assert list_ids(other)==[other_id]
+    later=product(client,"Дельта")
+    assert list_ids(client)==order+[later]
+    assert client.post(f"/api/products/{ids[0]}/archive",json={}).status_code==200
+    assert list_ids(client)==[ids[2],ids[1],later]
+    assert client.post(f"/api/products/{ids[0]}/restore").status_code==200
+    # Восстановленный товар не меняет порядок остальных ранее отсортированных товаров.
+    assert list_ids(client)==[ids[2],ids[1],ids[0],later]
+    assert client.put(endpoint,json={"product_ids":[later,ids[0],ids[1],ids[2]]}).status_code==204
+    backup=client.get("/api/export").json()
+    assert [p["name"] for p in backup["products"]]==["Дельта","Альфа","Бета","Гамма"]
+    assert other.post("/api/import",json=backup).status_code==201
+    assert [p["name"] for p in other.get("/api/products?sort=manual").json()]==["Чужое","Дельта","Альфа","Бета","Гамма"]
+
+
+def test_profile_rename_keeps_data_sessions_and_comments(client):
+    pid=product(client,"Желание")
+    other=visitor(client,"taken")
+    other_pid=product(other,"Другой товар")
+    assert client.post(f"/api/products/{other_pid}/comments",json={"body":"Совет"}).status_code==201
+    second=TestClient(client.app,headers=HEADERS)
+    assert second.post("/api/auth/login",json=ACCOUNT).status_code==200
+    guest=TestClient(client.app,headers=HEADERS)
+    endpoint="/api/auth/profile"
+    assert guest.put(endpoint,json={"username":"hacker","display_name":"Гость"}).status_code==401
+    assert client.put(endpoint,json={"username":"taken","display_name":"Не менять"}).status_code==409
+    assert client.put(endpoint,json={"username":"a b","display_name":"Имя"}).status_code==422
+    assert client.put(endpoint,json={"username":"New_Name","display_name":"  Новое имя  "}).json()["username"]=="new_name"
+    assert client.get("/api/auth/me").json()["user"]["display_name"]=="Новое имя"
+    assert second.get("/api/auth/me").json()["user"]["username"]=="new_name"
+    assert guest.get("/api/profile/dasha").status_code==404
+    assert guest.get("/api/profile/new_name").status_code==200
+    assert guest.get(f"/api/products/{pid}").json()["owner_username"]=="new_name"
+    assert other.get(f"/api/products/{other_pid}/comments").json()[0]["author_username"]=="new_name"
+    assert any(a["actor"]=="@new_name" for a in other.get("/api/activity").json())
+    assert client.post("/api/auth/logout").status_code==204
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==401
+    assert client.post("/api/auth/login",json={**ACCOUNT,"username":"new_name"}).status_code==200
+    assert client.get("/api/products").json()[0]["id"]==pid
+
+
+def test_existing_database_without_new_tables_starts_without_data_loss(tmp_path):
+    from app.database import make_engine, Base
+    database=f"sqlite:///{tmp_path/'upgrade.sqlite3'}"
+    with TestClient(create_app(database),headers=HEADERS) as old:
+        register(old)
+        pid=product(old,"Старое желание")
+        offer(old,pid,"https://ozon.ru/old",123)
+    engine=make_engine(database)
+    for name in ("product_comments","product_order","user_list_settings"):
+        Base.metadata.tables[name].drop(engine)
+    engine.dispose()
+    with TestClient(create_app(database),headers=HEADERS) as updated:
+        assert updated.post("/api/auth/login",json=ACCOUNT).status_code==200
+        assert updated.get("/api/auth/me").json()["user"]["visibility"]=="public"
+        assert updated.get(f"/api/products/{pid}").json()["offers"][0]["price"]=="123.00"
+        assert updated.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).status_code==200
+        assert updated.post(f"/api/products/{pid}/comments",json={"body":"Новый комментарий"}).status_code==201
