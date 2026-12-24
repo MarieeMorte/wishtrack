@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, LargeBinary, Numeric, String, Text
+from sqlalchemy import DateTime, ForeignKey, LargeBinary, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -13,6 +13,7 @@ def utc_now():
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(150))
@@ -24,6 +25,16 @@ class Product(Base):
         lazy="selectin",
         uselist=False,
     )
+    preferences: Mapped["ProductPreferences | None"] = relationship(
+        back_populates="product",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        uselist=False,
+    )
+    price_history: Mapped[list["PricePoint"]] = relationship(
+        back_populates="product",
+        cascade="all, delete-orphan",
+    )
     offers: Mapped[list["Offer"]] = relationship(
         back_populates="product",
         cascade="all, delete-orphan",
@@ -34,6 +45,7 @@ class Product(Base):
 
 class Offer(Base):
     __tablename__ = "offers"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(primary_key=True)
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
@@ -52,3 +64,32 @@ class ProductImage(Base):
     data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
     revision: Mapped[str] = mapped_column(String(32))
     product: Mapped[Product] = relationship(back_populates="image")
+
+
+class ProductPreferences(Base):
+    """Приоритет и архив: отдельная таблица сохраняет совместимость с прежней БД."""
+    __tablename__ = "product_preferences"
+
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    priority: Mapped[str] = mapped_column(String(12), default="normal")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    product: Mapped[Product] = relationship(back_populates="preferences")
+
+
+class PricePoint(Base):
+    """Снимок цены и ссылки. Удаление предложения не удаляет историю товара."""
+    __tablename__ = "price_history"
+    __table_args__ = (
+        UniqueConstraint("product_id", "offer_id", "recorded_at", "kind", name="uq_price_history_event"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
+    offer_id: Mapped[int] = mapped_column(index=True)
+    marketplace: Mapped[str] = mapped_column(String(60))
+    url: Mapped[str] = mapped_column(String(2083))
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    product: Mapped[Product] = relationship(back_populates="price_history")

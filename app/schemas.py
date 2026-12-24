@@ -1,14 +1,19 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urlsplit
+from typing import Literal
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
+
+
+Priority = Literal["high", "normal", "low"]
 
 
 class ProductInput(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     description: str = Field(default="", max_length=2000)
     image_data: str | None = Field(default=None, max_length=7_000_000)
+    priority: Priority | None = None
 
     @field_validator("name")
     @classmethod
@@ -25,6 +30,7 @@ class OfferInput(BaseModel):
 
 
 class ProductCreateInput(ProductInput):
+    priority: Priority = "normal"
     offers: list[OfferInput] = Field(default_factory=list, max_length=30)
 
 
@@ -66,6 +72,33 @@ class ProductOutput(BaseModel):
     offers: list[OfferOutput]
     min_price: Decimal | None
     image_url: str | None
+    priority: Priority
+    archived_at: datetime | None
+    completed_price: Decimal | None
+
+
+class ArchiveInput(BaseModel):
+    completed_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+
+
+class PricePointOutput(BaseModel):
+    id: int
+    offer_id: int
+    marketplace: str
+    url: str
+    price: Decimal
+    recorded_at: datetime
+    kind: str
+    current_offer: bool
+
+
+class SummaryOutput(BaseModel):
+    active_count: int
+    archived_count: int
+    priced_count: int
+    offer_count: int
+    stale_count: int
+    total_price: Decimal
 
 
 def offer_output(offer):
@@ -78,9 +111,13 @@ def offer_output(offer):
 
 def product_output(product):
     offers = [offer_output(o) for o in product.offers]
+    preferences = product.preferences
     return ProductOutput(
         id=product.id, name=product.name, description=product.description,
         created_at=aware(product.created_at), offers=offers,
         min_price=min((o.price for o in offers), default=None),
         image_url=f"/api/products/{product.id}/image?v={product.image.revision}" if product.image else None,
+        priority=preferences.priority if preferences else "normal",
+        archived_at=aware(preferences.archived_at) if preferences and preferences.archived_at else None,
+        completed_price=preferences.completed_price if preferences else None,
     )

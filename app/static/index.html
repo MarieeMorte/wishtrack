@@ -13,7 +13,7 @@
     <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
   </div></header>
   <main class="shell">
-    <section class="hero">
+    <section class="hero" id="hero">
       <div class="hero-content">
         <h1>Мой вишлист<span>.</span></h1>
         <div class="summary">
@@ -24,13 +24,38 @@
           <span id="stale-summary" hidden><strong id="stale-count">—</strong> <span id="stale-word">цен требуют проверки</span></span>
         </div>
       </div>
-      <button id="add-product" class="button gold">＋ Добавить товар</button>
+      <div class="hero-side">
+        <div class="total-box">
+          <span>Стоимость желаний</span>
+          <strong id="wishlist-total">—</strong>
+          <small id="priced-caption">По лучшим указанным ценам</small>
+        </div>
+        <button id="add-product" class="button gold">＋ Добавить товар</button>
+      </div>
     </section>
     <section class="catalog" aria-label="Товары">
-      <div class="section-head">
-        <h2>Товары</h2>
-        <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option></select></label>
+      <div id="list-controls">
+        <div class="view-tabs" aria-label="Разделы вишлиста">
+          <button type="button" class="tab active" id="active-tab" aria-pressed="true">Желания <span id="active-count">—</span></button>
+          <button type="button" class="tab" id="archive-tab" aria-pressed="false">Архив <span id="archive-count">—</span></button>
+        </div>
+        <div class="section-head search-row">
+          <label class="search">Поиск <input type="search" id="search" maxlength="150" placeholder="Название или описание"></label>
+          <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option><option value="priority">По приоритету</option><option value="archived_newest" id="archive-sort" hidden>Недавно исполненные</option></select></label>
+        </div>
+        <details id="filter-box" class="filter-box">
+          <summary>Фильтры <span id="filter-count" hidden></span></summary>
+          <div class="filters">
+            <label>Приоритет <select id="priority-filter"><option value="">Любой</option><option value="high">Очень хочу</option><option value="normal">Хочу</option><option value="low">Когда-нибудь</option></select></label>
+            <label>Маркетплейс <select id="market-filter"><option value="">Все магазины</option><option>Ozon</option><option>Wildberries</option><option>Яндекс Маркет</option><option>Другой магазин</option></select></label>
+            <label>Лучшая цена от, ₽ <input type="number" id="min-price" min="0" step="0.01" placeholder="0"></label>
+            <label>Лучшая цена до, ₽ <input type="number" id="max-price" min="0" step="0.01" placeholder="Любая"></label>
+            <label class="filter-check"><input type="checkbox" id="stale-filter"> Есть устаревшие цены</label>
+            <button type="button" class="button quiet" id="reset-filters">Сбросить фильтры</button>
+          </div>
+        </details>
       </div>
+      <div class="shared-header" id="shared-header" hidden><a class="button outline" href="/">← Ко всем желаниям</a><h2>Желание</h2></div>
       <div id="notice" role="alert" hidden></div>
       <div id="products" aria-live="polite"></div>
     </section>
@@ -57,6 +82,15 @@
       </div>
       <div class="dialog-actions"><button class="button outline" id="cancel-confirm" type="button">Отмена</button><button class="button red" id="confirm-delete" type="submit">Удалить</button></div>
     </form>
+  </dialog>
+  <dialog id="share-dialog" class="confirm-dialog" aria-labelledby="share-title">
+    <div class="dialog-head"><h2 id="share-title">Поделиться желанием</h2><button class="icon-button" id="close-share" type="button" aria-label="Закрыть">×</button></div>
+    <div class="dialog-body">
+      <label class="share-label">Ссылка на товар <input type="url" id="share-link" readonly></label>
+      <p class="upload-help" id="share-local" hidden>Локальная ссылка откроется только на этом компьютере. После публикации сервиса используй его публичный адрес.</p>
+      <p id="share-feedback" role="status" class="share-feedback" hidden></p>
+    </div>
+    <div class="dialog-actions"><button class="button outline" id="cancel-share" type="button">Закрыть</button><button class="button red" id="copy-share" type="button">Копировать ссылку</button></div>
   </dialog>
 </body>
 </html>

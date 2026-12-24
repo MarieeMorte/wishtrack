@@ -4,6 +4,14 @@ const dialog = $("dialog");
 const confirmDialog = $("confirm-dialog");
 const form = $("form");
 const expanded = new Set();
+const historyExpanded = new Set();
+const historySelection = new Map();
+const priorityNames = {high:"Очень хочу", normal:"Хочу", low:"Когда-нибудь"};
+const detailMatch = /^\/wish\/(\d+)\/?$/.exec(location.pathname);
+const detailId = detailMatch ? Number(detailMatch[1]) : null;
+const shareDialog = $("share-dialog");
+let view = "active";
+let searchTimer = null;
 let saveAction = null;
 let pasteImageAction = null;
 let confirmAction = null;
@@ -220,8 +228,9 @@ function offerEditor() {
   };
 }
 
-function beginForm(title, nodes, onSave, onPasteImage = null) {
+function beginForm(title, nodes, onSave, onPasteImage = null, saveLabel = "Сохранить") {
   $("dialog-title").textContent = title;
+  $("save").textContent = saveLabel;
   $("fields").replaceChildren(...nodes);
   formError();
   saveAction = onSave;
@@ -233,12 +242,21 @@ function beginForm(title, nodes, onSave, onPasteImage = null) {
 function productForm(product) {
   const name = field({label:"Название",name:"name",value:product?.name,required:true,maxLength:150,placeholder:"Например, беспроводные наушники"});
   const description = field({label:"Описание (необязательно)",name:"description",value:product?.description,multiline:true,maxLength:2000});
+  const priority = el("label","","Приоритет");
+  const prioritySelect = document.createElement("select");
+  for (const [value,label] of Object.entries(priorityNames)) {
+    const option = el("option","",label);
+    option.value = value;
+    prioritySelect.append(option);
+  }
+  prioritySelect.value = product?.priority || "normal";
+  priority.append(prioritySelect);
   const image = imageEditor(product);
   const offers = product ? null : offerEditor();
   beginForm(product ? "Редактировать товар" : "Добавить товар",
-    [name.wrapper,description.wrapper,image.node,...(offers ? [offers.node] : [])],
+    [name.wrapper,description.wrapper,priority,image.node,...(offers ? [offers.node] : [])],
     async () => {
-      const data = {name:name.input.value,description:description.input.value};
+      const data = {name:name.input.value,description:description.input.value,priority:prioritySelect.value};
       if (offers) data.offers = offers.value();
       const photo = await image.value();
       if (photo !== undefined) data.image_data = photo;
@@ -317,6 +335,46 @@ $("confirm-form").addEventListener("submit",async event => {
 });
 
 const shops = {"Ozon":"ozon","Wildberries":"wb","Яндекс Маркет":"ym"};
+
+function archiveForm(product) {
+  const price = field({label:"Фактическая стоимость покупки, ₽ (необязательно)",type:"number",min:"0",step:"0.01",placeholder:"Если известна"});
+  beginForm("Желание исполнено!", [
+    el("p","archive-help","«" + product.name + "» переместится в архив. В любой момент можно вернуть его в вишлист или удалить."),
+    price.wrapper,
+  ], async () => {
+    await api("/products/" + product.id + "/archive","POST",{completed_price:price.input.value === "" ? null : price.input.value});
+  }, null, "В архив");
+}
+
+function shareProduct(product) {
+  const url = new URL("/wish/" + product.id, location.origin);
+  $("share-link").value = url.href;
+  $("share-feedback").hidden = true;
+  $("share-local").hidden = !["localhost","127.0.0.1","[::1]","0.0.0.0"].includes(url.hostname);
+  shareDialog.showModal();
+  $("share-link").focus();
+  $("share-link").select();
+}
+function closeShare() { shareDialog.close(); }
+$("close-share").addEventListener("click",closeShare);
+$("cancel-share").addEventListener("click",closeShare);
+$("copy-share").addEventListener("click", async () => {
+  const input = $("share-link");
+  const feedback = $("share-feedback");
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("clipboard");
+    await navigator.clipboard.writeText(input.value);
+    feedback.textContent = "Ссылка скопирована.";
+  } catch {
+    input.focus(); input.select();
+    try {
+      if (!document.execCommand("copy")) throw new Error("copy");
+      feedback.textContent = "Ссылка скопирована.";
+    } catch { feedback.textContent = "Скопируйте выделенную ссылку вручную (Ctrl + C)."; }
+  }
+  feedback.hidden = false;
+});
+
 function renderOffer(product, offer) {
   const row = el("div", "offer " + (shops[offer.marketplace] || "other"));
   const marketplace = el("div", "market", offer.marketplace);
@@ -332,44 +390,177 @@ function renderOffer(product, offer) {
   if (Number(offer.price) === Number(product.min_price)) price.append(el("small", "badge best", "Лучшая"));
   const date = el("div", "offer-date");
   date.append(el("span", "", "Проверено: " + new Date(offer.updated_at).toLocaleDateString("ru-RU")));
-  if (offer.is_stale) date.append(el("span", "badge", "Возможно, устарела"));
+  if (offer.is_stale && !product.archived_at) date.append(el("span", "badge", "Возможно, устарела"));
   const actions = el("div", "offer-actions");
-  actions.append(
+  if (!product.archived_at) actions.append(
     button("Актуальна", async () => { await api("/offers/" + offer.id + "/confirm", "POST"); await load(); }),
     button("Изменить", () => offerForm(product, offer)),
-    button("Удалить", () => askDelete("/offers/" + offer.id, "Удалить предложение?", offer.marketplace + " · " + money(offer.price) + ". Удалить эту ссылку и цену?"), "outline danger"),
+    button("Удалить", () => askDelete("/offers/" + offer.id, "Удалить предложение?", offer.marketplace + " · " + money(offer.price) + ". Удалить эту ссылку и цену? История сохранится."), "outline danger"),
   );
   row.append(marketplace, price, date, actions);
   return row;
 }
 
+const chartData = new WeakMap();
+const chartObserver = typeof ResizeObserver === "function" ? new ResizeObserver(entries => {
+  for (const entry of entries) drawHistoryChart(entry.target, chartData.get(entry.target));
+}) : null;
+function dateTime(value) {
+  return new Date(value).toLocaleString("ru-RU",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
+}
+function drawHistoryChart(canvas, points) {
+  if (!points || points.length < 2 || !canvas.isConnected || canvas.clientWidth < 10) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const ratio = Math.min(window.devicePixelRatio || 1,2);
+  canvas.width = Math.round(w*ratio);
+  canvas.height = Math.round(h*ratio);
+  const ctx=canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(ratio,ratio);
+  const vals = points.map(p=>Number(p.price));
+  let low = Math.min(...vals), high=Math.max(...vals);
+  const pad = Math.max((high-low)*.15, high*.045, 1);
+  low = Math.max(0,low-pad); high+=pad;
+  const left=w<380?66:92,right=18,top=18,bottom=32;
+  const x = i => left + i*(w-left-right)/(vals.length-1);
+  const y = v => top + (high-v)*(h-top-bottom)/(high-low);
+  ctx.font="11px system-ui, sans-serif";
+  ctx.textAlign="right";
+  ctx.textBaseline="middle";
+  for(let i=0;i<3;i++) {
+    const v=low+(high-low)*i/2, yy=y(v);
+    ctx.strokeStyle="#e9e0e5";ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
+    ctx.fillStyle="#716771";
+    ctx.fillText(new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(v)+" ₽",left-6,yy,left-10);
+  }
+  const gradient=ctx.createLinearGradient(0,top,0,h-bottom);
+  gradient.addColorStop(0,"#73304725");gradient.addColorStop(1,"#73304702");
+  ctx.beginPath();ctx.moveTo(x(0),h-bottom);
+  vals.forEach((v,i)=>ctx.lineTo(x(i),y(v)));
+  ctx.lineTo(x(vals.length-1),h-bottom);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
+  ctx.beginPath(); vals.forEach((v,i)=>i?ctx.lineTo(x(i),y(v)):ctx.moveTo(x(i),y(v)));
+  ctx.strokeStyle="#733047";ctx.lineWidth=2.5;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
+  vals.forEach((v,i)=>{
+    ctx.beginPath();ctx.arc(x(i),y(v),3.7,0,Math.PI*2);ctx.fillStyle="#c9a768";ctx.fill();
+    ctx.strokeStyle="#733047";ctx.lineWidth=1.2;ctx.stroke();
+  });
+  const start = new Date(points[0].recorded_at).toLocaleDateString("ru-RU");
+  const end = new Date(points.at(-1).recorded_at).toLocaleDateString("ru-RU");
+  ctx.fillStyle="#716771";ctx.textBaseline="top";
+  ctx.textAlign="left";ctx.fillText(start,left,h-bottom+8);
+  ctx.textAlign="right";ctx.fillText(end,w-right,h-bottom+8);
+}
+
+function stopChart(container) {
+  if (chartObserver) for (const canvas of container.querySelectorAll("canvas")) chartObserver.unobserve(canvas);
+}
+function showHistoryRecords(container, points) {
+  stopChart(container);
+  container.replaceChildren();
+  if (points.length > 1) {
+    const canvas=el("canvas","history-chart");
+    canvas.setAttribute("role","img");
+    canvas.setAttribute("aria-label","График изменения цены по сохранённым записям. Точные значения в таблице ниже.");
+    chartData.set(canvas,points);
+    container.append(canvas,el("p","history-caption","График по последовательности записей. Расстояния между точками не отражают длительность интервалов."));
+    if (chartObserver) chartObserver.observe(canvas);
+    requestAnimationFrame(()=>drawHistoryChart(canvas,points));
+  } else {
+    container.append(el("p","history-caption","Пока сохранена одна известная цена."));
+  }
+  const labels={baseline:"Последняя известная цена",created:"Добавлено",changed:"Цена изменена",relinked:"Ссылка / цена обновлены"};
+  const table=el("table","history-records");
+  const thead=el("thead"), hr=el("tr");
+  for (const title of ["Дата","Событие","Цена"]) hr.append(el("th","",title));
+  thead.append(hr);table.append(thead);
+  const body=el("tbody");
+  for (let i=points.length-1;i>=0;i--) {
+    const p=points[i], row=el("tr"), price=el("td","",money(p.price));
+    if(i>0){
+      const diff=Number(p.price)-Number(points[i-1].price);
+      if(Math.abs(diff)>0.001) price.append(el("span","history-delta "+(diff<0?"down":"up"),(diff<0?"−":"+")+money(Math.abs(diff))));
+    }
+    const event=el("td","",labels[p.kind]||p.kind);
+    const link=el("a","history-link",p.marketplace);
+    try {const u=new URL(p.url);if(["http:","https:"].includes(u.protocol)) link.href=u.href;} catch {}
+    link.target="_blank";link.rel="noopener noreferrer";event.append(link);
+    row.append(el("td","",dateTime(p.recorded_at)),event,price);body.append(row);
+  }
+  table.append(body);container.append(table);
+}
+async function loadHistory(product, panel) {
+  stopChart(panel);
+  panel.replaceChildren(el("p","history-caption","Загрузка…"));
+  try {
+    const points=await api("/products/"+product.id+"/history");
+    if (!panel.isConnected || panel.hidden) return;
+    if(!points.length){panel.replaceChildren(el("p","history-caption","История появится после добавления цены."));return;}
+    const grouped=new Map();
+    for(const point of points){
+      if(!grouped.has(point.offer_id)) grouped.set(point.offer_id,[]);
+      grouped.get(point.offer_id).push(point);
+    }
+    const head=el("div","history-head");
+    head.append(el("h4","","История цен"));
+    const label=el("label","","Предложение");
+    const selector=document.createElement("select");
+    const shopsCount={};
+    for(const records of grouped.values()) {const shop=records.at(-1).marketplace; shopsCount[shop]=(shopsCount[shop]||0)+1;}
+    for(const [id,records] of grouped){
+      const last=records.at(-1), second=shopsCount[last.marketplace]>1?" · №"+id:"";
+      const choice=el("option","",last.marketplace+second+(last.current_offer?"":" (удалено)"));
+      choice.value=String(id);selector.append(choice);
+    }
+    const cheapest=[...product.offers].sort((a,b)=>Number(a.price)-Number(b.price))[0];
+    const current=historySelection.get(product.id);
+    const selected=grouped.has(current)?current:grouped.has(cheapest?.id)?cheapest.id:grouped.keys().next().value;
+    selector.value=String(selected);
+    label.append(selector);head.append(label);
+    const container=el("div","history-content");panel.replaceChildren(head,container);
+    function change(){const id=Number(selector.value);historySelection.set(product.id,id);showHistoryRecords(container,grouped.get(id));}
+    selector.addEventListener("change",change);change();
+  } catch(error) {
+    if(panel.isConnected && !panel.hidden)panel.replaceChildren(el("p","form-error",error.message));
+  }
+}
+
 function renderProduct(product) {
-  const card = el("article", "product");
+  const archived=Boolean(product.archived_at);
+  const card = el("article", "product"+(archived?" archived":""));
   const top = el("div", "product-top");
   const info = el("div", "product-info");
-  info.append(el("h3", "", product.name));
+  const titleRow=el("div","title-row");
+  titleRow.append(el("h3", "", product.name),el("span","priority-chip priority-"+product.priority,priorityNames[product.priority]||priorityNames.normal));
+  info.append(titleRow);
   if (product.description) info.append(el("p", "description", product.description));
+  if (archived) {
+    info.append(el("p","archived-meta","Исполнено: "+new Date(product.archived_at).toLocaleDateString("ru-RU")+
+      (product.completed_price!==null?" · Покупка: "+money(product.completed_price):"")));
+  }
   const controls = el("div", "product-controls");
+  if(!archived) controls.append(button("＋ Предложение", () => offerForm(product), "red"));
   controls.append(
-    button("＋ Предложение", () => offerForm(product), "red"),
     button("Изменить", () => productForm(product), "quiet"),
-    button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями и фотографией."), "quiet danger"),
+    archived?button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"outline"):button("Исполнено",()=>archiveForm(product),"outline"),
+    button("Поделиться",()=>shareProduct(product),"share-button"),
+    button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "quiet danger"),
   );
   info.append(controls);
   const priceArea = el("div","price-area");
   const priceBlock = el("div");
   if (product.min_price !== null) {
-    priceBlock.append(el("span","from-label","Лучшая цена"),el("div","best-price",money(product.min_price)));
-  } else {
-    priceBlock.append(el("div","no-price","Нет цены"));
-  }
+    priceBlock.append(el("span","from-label",archived?"Последняя лучшая цена":"Лучшая цена"),el("div","best-price",money(product.min_price)));
+  } else priceBlock.append(el("div","no-price","Нет цены"));
   const toggle = el("button","toggle");
   toggle.type = "button";
   toggle.append(el("span","","Предложения (" + product.offers.length + ")"),el("span","chevron"));
   toggle.setAttribute("aria-controls","offers-" + product.id);
-  priceArea.append(priceBlock,toggle);
+  const historyToggle=el("button","history-toggle","История цен");
+  historyToggle.type="button";historyToggle.append(el("span","chevron"));historyToggle.setAttribute("aria-controls","history-"+product.id);
+  priceArea.append(priceBlock,toggle,historyToggle);
   const staleCount = product.offers.filter(o => o.is_stale).length;
-  if (staleCount) priceArea.append(el("span","stale-summary-chip",staleCount + " " + plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки"));
+  if (staleCount && !archived) priceArea.append(el("span","stale-summary-chip",staleCount + " " + plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки"));
   top.append(picture(product.image_url,product.name),info,priceArea);
   const panel = el("section","offers-panel");
   panel.id = "offers-" + product.id;
@@ -377,58 +568,122 @@ function renderProduct(product) {
   const offers = [...product.offers].sort((a,b) => Number(a.price) - Number(b.price));
   if (!offers.length) panel.append(el("p", "no-offers", "Предложений пока нет."));
   for (const offer of offers) panel.append(renderOffer(product, offer));
+  const historyPanel=el("section","history-panel");
+  historyPanel.id="history-"+product.id;
+  historyPanel.setAttribute("aria-label","История цен: "+product.name);
   function updateExpanded() {
     const open = expanded.has(product.id);
-    panel.hidden = !open;
-    toggle.setAttribute("aria-expanded",String(open));
+    panel.hidden = !open;toggle.setAttribute("aria-expanded",String(open));
+  }
+  function updateHistory() {
+    const open=historyExpanded.has(product.id);
+    historyPanel.hidden=!open;historyToggle.setAttribute("aria-expanded",String(open));
+    if(open) loadHistory(product,historyPanel);else stopChart(historyPanel);
   }
   toggle.addEventListener("click",() => {
     if (expanded.has(product.id)) expanded.delete(product.id); else expanded.add(product.id);
     updateExpanded();
   });
-  updateExpanded();
-  card.append(top,panel);
+  historyToggle.addEventListener("click",()=>{
+    if(historyExpanded.has(product.id))historyExpanded.delete(product.id);else historyExpanded.add(product.id);
+    updateHistory();
+  });
+  card.append(top,panel,historyPanel);
+  updateExpanded();historyPanel.hidden=!historyExpanded.has(product.id);
+  historyToggle.setAttribute("aria-expanded",String(!historyPanel.hidden));
+  if(!historyPanel.hidden) requestAnimationFrame(()=>{if(historyPanel.isConnected)loadHistory(product,historyPanel);});
   return card;
 }
 
+function renderSummary(summary) {
+  $("product-count").textContent = summary.active_count;
+  $("product-word").textContent = plural(summary.active_count,["товар","товара","товаров"]);
+  $("offer-count").textContent = summary.offer_count;
+  $("offer-word").textContent = plural(summary.offer_count,["предложение","предложения","предложений"]);
+  $("stale-count").textContent = summary.stale_count;
+  $("stale-word").textContent = plural(summary.stale_count,["цена требует","цены требуют","цен требуют"]) + " проверки";
+  $("stale-summary").hidden = !summary.stale_count;
+  $("stale-dot").hidden = !summary.stale_count;
+  $("active-count").textContent=summary.active_count;
+  $("archive-count").textContent=summary.archived_count;
+  $("wishlist-total").textContent=money(summary.total_price);
+  $("priced-caption").textContent="По лучшим ценам · "+summary.priced_count+" из "+summary.active_count+" товаров с ценой";
+}
+function hasFilters() {
+  return $("search").value.trim()||$("priority-filter").value||$("market-filter").value||$("min-price").value||$("max-price").value||$("stale-filter").checked;
+}
 function render(products) {
-  $("product-count").textContent = products.length;
-  $("product-word").textContent = plural(products.length,["товар","товара","товаров"]);
-  const allOffers = products.flatMap(p => p.offers);
-  $("offer-count").textContent = allOffers.length;
-  $("offer-word").textContent = plural(allOffers.length,["предложение","предложения","предложений"]);
-  const staleCount = allOffers.filter(o => o.is_stale).length;
-  $("stale-count").textContent = staleCount;
-  $("stale-word").textContent = plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки";
-  $("stale-summary").hidden = !staleCount;
-  $("stale-dot").hidden = !staleCount;
-  const ids = new Set(products.map(p=>p.id));
-  for (const id of expanded) if (!ids.has(id)) expanded.delete(id);
+  stopChart(root);
   root.replaceChildren();
   if (!products.length) {
     const empty = el("div", "empty");
-    empty.append(el("h3", "", "Вишлист пока пуст"),el("p","","Добавь первый товар, ссылки и цены."),
-      button("＋ Добавить товар", () => productForm(), "red"));
+    if(detailId){empty.append(el("h3","","Желание не найдено"),el("p","","Возможно, товар был удалён."));}
+    else if(hasFilters())empty.append(el("h3","","Ничего не найдено"),el("p","","Попробуй изменить поиск или фильтры."),button("Сбросить фильтры",resetFilters,"outline"));
+    else if(view==="archived")empty.append(el("h3","","Архив пока пуст"),el("p","","После исполнения желания отметь его в карточке товара."));
+    else empty.append(el("h3", "", "Вишлист пока пуст"),el("p","","Добавь первый товар, ссылки и цены."),button("＋ Добавить товар", () => productForm(), "red"));
     root.append(empty);
-  } else {
-    for (const product of products) root.append(renderProduct(product));
-  }
+  } else for (const product of products) root.append(renderProduct(product));
 }
-
+function resetFilters() {
+  for(const id of ["search","priority-filter","market-filter","min-price","max-price"])$(id).value="";
+  $("stale-filter").checked=false;
+  load();
+}
+function switchView(next) {
+  if(view===next)return;
+  view=next;
+  $("active-tab").classList.toggle("active",view==="active");
+  $("archive-tab").classList.toggle("active",view==="archived");
+  $("active-tab").setAttribute("aria-pressed",String(view==="active"));
+  $("archive-tab").setAttribute("aria-pressed",String(view==="archived"));
+  $("archive-sort").hidden=view!=="archived";
+  $("sort").value=view==="archived"?"archived_newest":"price_asc";
+  resetFilters();
+}
+function filtersQuery(){
+  const query=new URLSearchParams({status:view,sort:$("sort").value});
+  for(const [id,name] of [["search","q"],["priority-filter","priority"],["market-filter","marketplace"],["min-price","min_price"],["max-price","max_price"]]){
+    const value=$(id).value.trim();
+    if(value)query.set(name,value);
+  }
+  if($("stale-filter").checked)query.set("stale_only","true");
+  const count=["priority-filter","market-filter","min-price","max-price"].filter(id=>$(id).value!=="").length+Number($("stale-filter").checked);
+  $("filter-count").hidden=!count;
+  $("filter-count").textContent=count;
+  return query;
+}
 let loadId = 0;
 async function load() {
   const id = ++loadId;
   notify();
   try {
-    const products = await api("/products?sort=" + encodeURIComponent($("sort").value));
-    if (id !== loadId) return;
-    render(products);
+    if(detailId){
+      const product=await api("/products/"+detailId);
+      if(id!==loadId)return;
+      document.title=product.name+" — WishTrack";
+      render([product]);
+    } else {
+      const [products,summary]=await Promise.all([api("/products?"+filtersQuery()),api("/summary")]);
+      if(id!==loadId)return;
+      renderSummary(summary);render(products);
+    }
   } catch (error) {
     if (id !== loadId) return;
-    notify(error.message);
+    if(detailId){render([]);notify(error.message);}
+    else notify(error.message);
   }
 }
-$("add-product").addEventListener("click", () => productForm());
-$("sort").addEventListener("change", load);
-window.addEventListener("focus", () => { if (!dialog.open && !confirmDialog.open) load(); });
+function scheduleLoad(){clearTimeout(searchTimer);searchTimer=setTimeout(load,220);}
+if(detailId){
+  $("hero").hidden=true;$("list-controls").hidden=true;$("shared-header").hidden=false;
+  expanded.add(detailId);
+}else{
+  $("add-product").addEventListener("click", () => productForm());
+  $("active-tab").addEventListener("click",()=>switchView("active"));
+  $("archive-tab").addEventListener("click",()=>switchView("archived"));
+  $("reset-filters").addEventListener("click",resetFilters);
+  for(const id of ["search","min-price","max-price"])$(id).addEventListener("input",scheduleLoad);
+  for(const id of ["sort","priority-filter","market-filter","stale-filter"])$(id).addEventListener("change",load);
+}
+window.addEventListener("focus", () => { if (!dialog.open && !confirmDialog.open && !shareDialog.open) load(); });
 load();
