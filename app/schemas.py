@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urlsplit
 from typing import Literal
@@ -153,6 +153,20 @@ class ProfileInput(BaseModel):
         return value
 
 
+class ProfileEditInput(ProfileInput):
+    bio: str | None = Field(default=None, max_length=500)
+    birthday: date | None = None
+    show_birthday: bool | None = None
+    avatar_data: str | None = Field(default=None, max_length=7_000_000)
+
+    @field_validator("birthday")
+    @classmethod
+    def validate_birthday(cls, value):
+        if value is not None and (value > date.today() or value.year < 1900):
+            raise ValueError("Укажи корректную дату рождения (с 1900 года, не в будущем)")
+        return value
+
+
 class RegisterInput(ProfileInput):
     password: str = Field(min_length=10, max_length=128)
 
@@ -176,6 +190,18 @@ class UserOutput(BaseModel):
     display_name: str
     require_login_for_offers: bool
     visibility: Visibility = "public"
+    bio: str = ""
+    avatar_url: str | None = None
+    birthday: date | None = None  # Полная дата только для владельца.
+    show_birthday: bool = False
+    birthday_public: str | None = None  # MM-DD, без года.
+
+
+class UserSearchOutput(BaseModel):
+    username: str
+    display_name: str
+    avatar_url: str | None = None
+    visibility: Visibility
 
 
 class ProfileOutput(UserOutput):

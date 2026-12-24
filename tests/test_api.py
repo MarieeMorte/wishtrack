@@ -589,7 +589,9 @@ def test_visibility_enforced_on_all_public_data_and_actions(client):
         assert other.get(path).status_code==404,path
         assert client.get(path).status_code==200,path
     assert not client.get(f"/api/products/{pid}").json()["can_share"]
-    assert other.get("/api/reservations").json()==[]
+    hidden=other.get("/api/reservations").json()
+    assert len(hidden)==1 and hidden[0]["available"] is False
+    assert hidden[0]["name"] is None and hidden[0]["owner_username"] is None
     assert other.post(f"/api/products/{pid}/offers",json={"url":"https://ozon.ru/item","price":10}).status_code==404
     assert other.put(f"/api/offers/{oid}",json={"url":"https://ozon.ru/item","price":10}).status_code==404
     assert guest.post(f"/api/offers/{oid}/confirm").status_code==404
@@ -712,7 +714,7 @@ def test_existing_database_without_new_tables_starts_without_data_loss(tmp_path)
         pid=product(old,"Старое желание")
         offer(old,pid,"https://ozon.ru/old",123)
     engine=make_engine(database)
-    for name in ("wishlist_subscriptions","product_copies","product_comments","product_order","user_list_settings"):
+    for name in ("user_profile_details","wishlist_subscriptions","product_copies","product_comments","product_order","user_list_settings"):
         Base.metadata.tables[name].drop(engine)
     engine.dispose()
     with TestClient(create_app(database),headers=HEADERS) as updated:
@@ -887,3 +889,114 @@ def test_subscription_cascade_account_deletion(client):
     with Session(other.app.state.engine) as session:
         assert not session.scalars(select(WishlistSubscription)).all()
     assert other.get("/api/subscriptions").json()==[]
+
+
+def test_profile_details_avatar_and_birthday_privacy(client):
+    from app.models import User, UserProfileDetails
+    from sqlalchemy import select
+    guest=TestClient(client.app,headers=HEADERS)
+    other=visitor(client,"profile_reader")
+    endpoint="/api/auth/profile"
+    body={"username":"dasha","display_name":"Дарья","bio":"  Люблю книги и котиков.  ",
+          "birthday":"2000-02-29","show_birthday":False,"avatar_data":make_image_data()}
+    assert guest.put(endpoint,json=body).status_code==401
+    assert client.put(endpoint,json={**body,"birthday":"2099-01-01"}).status_code==422
+    assert client.put(endpoint,json={**body,"bio":"x"*501}).status_code==422
+    assert client.put(endpoint,json={**body,"avatar_data":"not-an-image"}).status_code==422
+    assert client.get("/api/auth/me").json()["user"]["bio"]==""
+    r=client.put(endpoint,json=body)
+    assert r.status_code==200,r.text
+    own=r.json()
+    assert own["bio"]=="Люблю книги и котиков." and own["birthday"]=="2000-02-29"
+    avatar=own["avatar_url"]
+    assert avatar.startswith("/api/profile/dasha/avatar?v=")
+    for reader in (guest,other):
+        public=reader.get("/api/profile/dasha").json()
+        assert public["birthday"] is None and public["birthday_public"] is None
+        assert public["bio"]==own["bio"] and public["avatar_url"]==avatar
+        image=reader.get(avatar)
+        assert image.status_code==200 and image.headers["content-type"]=="image/webp"
+        assert image.headers["cache-control"]=="no-store" and image.content.startswith(b"RIFF")
+    # Legacy clients changing only name/login must not clear additional profile data.
+    assert client.put(endpoint,json={"username":"dasha","display_name":"Дарья","show_birthday":True}).status_code==200
+    assert guest.get("/api/profile/dasha").json()["birthday_public"]=="02-29"
+    assert guest.get("/api/profile/dasha").json()["birthday"] is None
+    own=client.put(endpoint,json={"username":"renamed_dasha","display_name":"Даша"}).json()
+    assert own["birthday"]=="2000-02-29" and own["bio"]=="Люблю книги и котиков."
+    assert own["avatar_url"].startswith("/api/profile/renamed_dasha/avatar?")
+    assert guest.get(avatar).status_code==404
+    avatar=own["avatar_url"]
+    for visibility,guest_code,other_code in [("authenticated",401,200),("private",404,404),("public",200,200)]:
+        client.put("/api/settings",json={"require_login_for_offers":True,"visibility":visibility}).raise_for_status()
+        assert guest.get(avatar).status_code==guest_code
+        assert other.get(avatar).status_code==other_code
+        assert client.get(avatar).status_code==200
+    r=client.put(endpoint,json={"username":"renamed_dasha","display_name":"Даша","avatar_data":None,"birthday":None,"bio":""})
+    assert r.json()["avatar_url"] is None and r.json()["birthday_public"] is None
+    assert r.json()["birthday"] is None and not r.json()["show_birthday"]
+    assert guest.get(avatar).status_code==404
+    with Session(client.app.state.engine) as session:
+        uid=session.scalar(select(User.id).where(User.username=="renamed_dasha"))
+        assert session.get(UserProfileDetails,uid) is not None
+    assert client.request("DELETE","/api/auth/account",json={"username":"renamed_dasha"}).status_code==204
+    with Session(client.app.state.engine) as session:
+        assert session.get(UserProfileDetails,uid) is None
+
+
+def test_user_search_visibility_case_and_literal_wildcards(client):
+    guest=TestClient(client.app,headers=HEADERS)
+    reader=visitor(client,"reader_search")
+    friends=[]
+    for username,visibility in [("search_alpha","public"),("search_beta","authenticated"),("search_hidden","private")]:
+        account=visitor(client,username)
+        account.put("/api/auth/profile",json={"username":username,"display_name":"Светлана " + username}).raise_for_status()
+        account.put("/api/settings",json={"require_login_for_offers":True,"visibility":visibility}).raise_for_status()
+        friends.append(account)
+    path="/api/users/search"
+    def results(c,q,**params):
+        r=c.get(path,params={"q":q,**params})
+        assert r.status_code==200,r.text
+        return [row["username"] for row in r.json()]
+    assert results(guest,"СВЕТЛАНА")==["search_alpha"]
+    assert results(reader,"светлана")==["search_alpha","search_beta"]
+    assert results(client,"@DASHA")==[]
+    assert results(guest," @DASHA ")==["dasha"]
+    assert results(reader,"search_",limit=1)==["search_alpha"]
+    assert results(reader,"search_",limit=1,offset=1)==["search_beta"]
+    assert results(reader,"search%",limit=50)==[]
+    assert results(guest,"_a")==["search_alpha"]  # underscore literal
+    assert results(guest,"a")==[] and results(guest,"")==[]
+    assert "birthday" not in str(guest.get(path,params={"q":"dasha"}).json())
+    friends[0].put("/api/auth/profile",json={"username":"new_search","display_name":"Новый профиль"}).raise_for_status()
+    assert results(guest,"search_alpha")==[] and results(guest,"новый")==["new_search"]
+    friends[0].put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).raise_for_status()
+    assert results(guest,"новый")==[] and results(reader,"новый")==[]
+
+
+def test_secret_reservation_owner_views_identical_and_closed_cancellation(client):
+    pid=product(client,"Сюрприз")
+    first=visitor(client,"gift_first")
+    second=visitor(client,"gift_second")
+    guest=TestClient(client.app,headers=HEADERS)
+    endpoint=f"/api/products/{pid}"
+    paths=[endpoint,"/api/products","/api/summary","/api/stats","/api/activity","/api/export","/api/reservations"]
+    before={p:client.get(p).json() for p in paths}
+    assert first.post(endpoint+"/reserve").status_code==200
+    assert {p:client.get(p).json() for p in paths}==before
+    assert second.get(endpoint).json()["reservation_status"]=="reserved"
+    assert guest.get(endpoint).json()["reservation_status"] is None
+    assert client.delete(f"/api/reservations/{pid}").status_code==404
+    assert second.delete(f"/api/reservations/{pid}").status_code==404
+    client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).raise_for_status()
+    hidden=first.get("/api/reservations").json()
+    assert len(hidden)==1 and hidden[0]["available"] is False
+    assert hidden[0]["name"] is None and hidden[0]["owner_username"] is None
+    assert first.get(endpoint).status_code==404
+    assert second.delete(f"/api/reservations/{pid}").status_code==404
+    assert guest.delete(f"/api/reservations/{pid}").status_code==401
+    assert first.delete(f"/api/reservations/{pid}").status_code==204
+    assert first.get("/api/reservations").json()==[]
+    assert first.delete(f"/api/reservations/{pid}").status_code==404
+    client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"public"}).raise_for_status()
+    assert second.get(endpoint).json()["reservation_status"]=="free"
+    assert second.post(endpoint+"/reserve").status_code==200

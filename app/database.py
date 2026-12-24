@@ -26,4 +26,7 @@ def make_engine(database_url=None):
         @event.listens_for(engine, "connect")
         def sqlite_fks(connection, _):
             connection.execute("PRAGMA foreign_keys=ON")
+            # SQLite lower() по умолчанию обрабатывает лишь ASCII; поиск имён
+            # должен работать с кириллицей и в тестовой базе.
+            connection.create_function("lower", 1, lambda value: value.lower() if value is not None else None, deterministic=True)
     return engine

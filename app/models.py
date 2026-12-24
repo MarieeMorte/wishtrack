@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, LargeBinary, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, LargeBinary, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -111,6 +111,22 @@ class User(Base):
     list_settings: Mapped["UserListSettings | None"] = relationship(
         cascade="all, delete-orphan", lazy="selectin", uselist=False,
     )
+
+
+    profile_details: Mapped["UserProfileDetails | None"] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", uselist=False,
+    )
+
+
+class UserProfileDetails(Base):
+    """Дополнительные данные профиля без изменения существующей таблицы users."""
+    __tablename__ = "user_profile_details"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    bio: Mapped[str] = mapped_column(String(500), default="")
+    birthday: Mapped[date | None] = mapped_column(Date, nullable=True)
+    show_birthday: Mapped[bool] = mapped_column(default=False)
+    avatar: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True, nullable=True)
+    avatar_revision: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class UserListSettings(Base):

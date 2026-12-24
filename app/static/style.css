@@ -400,3 +400,29 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 .subscription-item .button{flex-shrink:0;margin:0}
 .subscription-toggle{max-width:100%}
 @media(max-width:570px){.detail-subscribe{margin-left:0}.subscription-item{gap:8px}}
+
+/* Профиль, поиск пользователей и тайное резервирование */
+.profile-avatar{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:46px;height:46px;border-radius:50%;overflow:hidden;background:var(--violet);color:#fff;border:1px solid var(--gold);font-size:15px;font-weight:800;line-height:1}
+.profile-avatar img{width:100%;height:100%;object-fit:cover}
+.account-nav .account-profile{display:flex;align-items:center;gap:7px;min-width:0;max-width:100%;color:#e6c77e;padding:5px 10px}
+.account-profile .profile-avatar{width:28px;height:28px;font-size:10px}
+.account-profile>span:last-child{overflow-wrap:anywhere;white-space:normal}
+.hero-profile{display:flex;align-items:flex-start;gap:13px;margin-top:17px;color:#f4e9ef}
+.hero-profile .profile-avatar{width:58px;height:58px;font-size:20px;background:#40233f;border:2px solid #d5b77e}
+.hero-profile-text{min-width:0;display:grid;gap:3px}
+.profile-name{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;overflow-wrap:anywhere}
+.profile-name strong{color:#fff}
+.profile-handle{font-size:13px;color:#e8c98b}
+.profile-bio{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;max-width:56ch}
+.profile-birthday{font-size:13px;color:#f3d9a1}
+.settings-profile{display:flex;align-items:center;gap:10px}
+.avatar-editor .upload-area .picture{border-radius:50%;width:92px;height:92px}
+.user-search-result{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--ink);transition:background .15s}
+.user-search-result:hover{background:var(--paper)}
+.user-search-result .subscription-info{display:grid;gap:2px;overflow-wrap:anywhere}
+.user-search-result .activity-detail{margin:0}
+.search-arrow{font-size:20px;color:var(--muted)}
+@media(max-width:570px){.hero-profile .profile-avatar{width:50px;height:50px;font-size:17px}.hero-profile{gap:10px}.account-profile .profile-avatar{width:24px;height:24px}.avatar-editor .upload-area .picture{width:74px;height:74px}}
+#fields .filter-check{display:flex;align-items:center;gap:8px;font-weight:600}
+#panel-content>label{display:grid;gap:6px;color:var(--violet);font-size:14px;font-weight:650}
+#panel-content>label input{width:100%}

@@ -40,9 +40,24 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def user_output(user):
-    return UserOutput(username=user.username, display_name=user.display_name,
-                      require_login_for_offers=user.require_login_for_offers, visibility=wishlist_visibility(user))
+def avatar_url(user):
+    details = user.profile_details
+    return (f"/api/profile/{user.username}/avatar?v={details.avatar_revision}"
+            if details and details.avatar_revision else None)
+
+
+def user_output(user, *, own=True):
+    details = user.profile_details
+    birthday = details.birthday if details else None
+    visible_birthday = bool(details and details.show_birthday and birthday)
+    return UserOutput(
+        username=user.username, display_name=user.display_name,
+        require_login_for_offers=user.require_login_for_offers, visibility=wishlist_visibility(user),
+        bio=details.bio if details else "", avatar_url=avatar_url(user),
+        birthday=birthday if own else None,
+        show_birthday=bool(details and details.show_birthday) if own else False,
+        birthday_public=birthday.strftime("%m-%d") if visible_birthday else None,
+    )
 
 
 def current_user(request, session):

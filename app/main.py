@@ -10,24 +10,24 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, select, text, update, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
 from .images import decode_image
-from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, ProductCopy, WishlistSubscription, utc_now
+from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, ProductCopy, WishlistSubscription, UserProfileDetails, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
-    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, ProfileOutput, SubscriptionOutput,
+    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, ProfileOutput, SubscriptionOutput, ProfileEditInput, UserSearchOutput,
 )
 
 from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
                    create_user, legacy_ids, resolve_owner, product_owner, access_product,
                    output_product, is_owner, is_archived, record_activity, user_output,
-                   hash_password, verify_password, SAFE_METHODS, clear_session_cookie, can_view_wishlist, wishlist_visibility)
+                   hash_password, verify_password, SAFE_METHODS, clear_session_cookie, can_view_wishlist, wishlist_visibility, avatar_url)
 from .backup import owned_products, export_list, import_list, BackupFile, MAX_BACKUP
 from .telegram_auth import (TelegramStartInput, TelegramRequestInput, SetPasswordInput,
                             bot_username, account_telegram, NO_PASSWORD, begin_challenge,
@@ -96,7 +96,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.5.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.6.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
@@ -209,7 +209,7 @@ def create_app(database_url=None):
         clear_browser_cookie(response)
 
     @app.put("/api/auth/profile", response_model=UserOutput)
-    def edit_profile(data: ProfileInput, request: Request, session: Session = Depends(get_session)):
+    def edit_profile(data: ProfileEditInput, request: Request, session: Session = Depends(get_session)):
         viewer = require_user(request, session)
         user = session.scalar(select(User).where(User.id == viewer.id).with_for_update())
         if not user:
@@ -223,6 +223,28 @@ def create_app(database_url=None):
                             .values(actor="@" + data.username))
         changed = user.username != data.username or user.display_name != data.display_name
         user.username, user.display_name = data.username, data.display_name
+        extra = data.model_fields_set & {"bio", "birthday", "show_birthday", "avatar_data"}
+        if extra:
+            details = user.profile_details
+            if details is None:
+                details = user.profile_details = UserProfileDetails(bio="", show_birthday=False)
+            if "bio" in extra:
+                bio = (data.bio or "").strip()
+                changed |= details.bio != bio
+                details.bio = bio
+            if "birthday" in extra:
+                changed |= details.birthday != data.birthday
+                details.birthday = data.birthday
+            if "show_birthday" in extra and data.show_birthday is not None:
+                changed |= details.show_birthday != data.show_birthday
+                details.show_birthday = data.show_birthday
+            if not details.birthday:
+                details.show_birthday = False
+            if "avatar_data" in extra:
+                binary = decode_image(data.avatar_data) if data.avatar_data is not None else None
+                changed |= bool(binary or details.avatar_revision)
+                details.avatar = binary
+                details.avatar_revision = uuid4().hex if binary else None
         if changed:
             record_activity(session, user, user, "profile_updated", "Профиль")
         try:
@@ -251,8 +273,35 @@ def create_app(database_url=None):
         viewer = current_user(request, session)
         owner = resolve_owner(session, viewer, username)
         subscription = find_subscription(session, viewer.id, owner.id) if viewer and not is_owner(owner, viewer) else None
-        return ProfileOutput(**user_output(owner).model_dump(),
+        return ProfileOutput(**user_output(owner, own=is_owner(owner, viewer)).model_dump(),
                              subscription_id=subscription.id if subscription else None)
+
+    @app.get("/api/profile/{username}/avatar", response_class=Response)
+    def profile_avatar(username: str, request: Request, session: Session = Depends(get_session)):
+        owner = resolve_owner(session, current_user(request, session), username)
+        details = owner.profile_details
+        if not details or not details.avatar_revision:
+            raise HTTPException(404, "Аватар не найден")
+        return Response(details.avatar, media_type="image/webp")
+
+    @app.get("/api/users/search", response_model=list[UserSearchOutput])
+    def search_users(request: Request, q: str = Query("", max_length=80),
+                     limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0, le=10000),
+                     session: Session = Depends(get_session)):
+        viewer = current_user(request, session)
+        query = q.strip().removeprefix("@").strip().lower()
+        if len(query) < 2:
+            return []
+        allowed = ["public", "authenticated"] if viewer else ["public"]
+        statement = (select(User).outerjoin(UserListSettings, UserListSettings.user_id == User.id)
+            .where(or_(UserListSettings.user_id.is_(None), UserListSettings.visibility.in_(allowed)))
+            .where(or_(func.lower(User.username).contains(query, autoescape=True),
+                       func.lower(User.display_name).contains(query, autoescape=True))))
+        if viewer:
+            statement = statement.where(User.id != viewer.id)
+        rows = session.scalars(statement.order_by(User.username).offset(offset).limit(limit))
+        return [UserSearchOutput(username=u.username, display_name=u.display_name,
+                    avatar_url=avatar_url(u), visibility=wishlist_visibility(u)) for u in rows]
 
     @app.get("/api/subscriptions", response_model=list[SubscriptionOutput])
     def subscriptions(request: Request, session: Session = Depends(get_session)):
@@ -375,10 +424,24 @@ def create_app(database_url=None):
             product = session.get(Product,reservation.product_id)
             if product and not is_archived(product):
                 owner = product_owner(session,product)
-                if not is_owner(owner,viewer) and can_view_wishlist(owner,viewer):
-                    result.append({"product_id":product.id,"name":product.name,
-                                   "owner_username":owner.username,"created_at":aware(reservation.created_at)})
+                if not is_owner(owner,viewer):
+                    available = can_view_wishlist(owner,viewer)
+                    result.append({"product_id":product.id,"available":available,
+                                   "name":product.name if available else None,
+                                   "owner_username":owner.username if available else None,
+                                   "created_at":aware(reservation.created_at)})
         return result
+
+    @app.delete("/api/reservations/{product_id}", status_code=204)
+    def cancel_my_reservation(product_id: int, request: Request, session: Session = Depends(get_session)):
+        # Можно снять лишь свою отметку, даже если доступ к вишлисту закрыт.
+        # Ответ не зависит от приватности или чужих резервов.
+        viewer = require_user(request, session)
+        result = session.execute(delete(Reservation).where(
+            Reservation.product_id == product_id, Reservation.user_id == viewer.id))
+        if not result.rowcount:
+            raise HTTPException(404, "Ваш резерв не найден")
+        session.commit()
 
     @app.post("/api/products/{product_id}/reserve")
     def reserve(product_id: int, request: Request, session: Session = Depends(get_session)):

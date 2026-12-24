@@ -13,10 +13,11 @@
   <header class="topbar"><div class="shell topbar-inner">
     <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
     <nav id="account-nav" class="account-nav" aria-label="Аккаунт" hidden>
+      <button id="find-users-btn" class="button nav-button" type="button">Найти пользователей</button>
       <a id="my-list-link" class="nav-link" href="/" hidden>Мой вишлист</a>
       <button id="subscriptions-btn" class="button nav-button" type="button" hidden>Мои подписки</button>
       <button id="reservations-btn" class="button nav-button" type="button" hidden>Мои резервы</button>
-      <span id="account-name"></span>
+      <button id="account-name" class="button nav-button account-profile" type="button" aria-label="Редактировать профиль" hidden></button>
       <button id="tg-nav" class="button telegram-button" type="button" hidden>Telegram</button>
       <button id="login-btn" class="button nav-button" type="button" hidden>Войти</button>
       <button id="register-btn" class="button gold" type="button" hidden>Регистрация</button>
@@ -41,6 +42,7 @@
     <section class="hero" id="hero">
       <div class="hero-content">
         <h1><span id="list-title" class="hero-title">Мой вишлист</span><span>.</span></h1>
+        <div id="hero-profile" class="hero-profile" hidden></div>
         <p id="visibility-status" class="visibility-status" hidden></p>
         <div class="summary">
           <span><strong id="product-count">—</strong> <span id="product-word">товаров</span></span>

@@ -116,6 +116,35 @@ function picture(src, alt = "Фотография товара") {
   return box;
 }
 
+function avatarPicture(person) {
+  const box=el("span","profile-avatar");
+  const initials=(person?.display_name || person?.username || "?").trim().split(/\s+/).slice(0,2).map(s=>Array.from(s)[0]||"").join("").toUpperCase();
+  const fallback=()=>box.replaceChildren(el("span","avatar-initials",initials));
+  if(person?.avatar_url){
+    const img=el("img");img.alt="Аватар "+person.display_name;img.src=person.avatar_url;
+    img.addEventListener("error",fallback,{once:true});box.append(img);
+  }else fallback();
+  return box;
+}
+function birthLabel(value){
+  if(!/^\d{2}-\d{2}$/.test(value||""))return "";
+  return new Date("2000-"+value+"T12:00:00").toLocaleDateString("ru-RU",{day:"numeric",month:"long"});
+}
+function renderProfile(){
+  const target=$("hero-profile");
+  target.replaceChildren();
+  target.hidden=!!detailId||!profile;
+  if(target.hidden)return;
+  const details=el("div","hero-profile-text");
+  const name=el("div","profile-name");
+  if(ownsList)name.append(el("strong","",profile.display_name));
+  name.append(el("span","profile-handle","@"+profile.username));
+  details.append(name);
+  if(profile.bio)details.append(el("p","profile-bio",profile.bio));
+  const birthday=birthLabel(profile.birthday_public);
+  if(birthday)details.append(el("p","profile-birthday","День рождения: "+birthday));
+  target.append(avatarPicture(profile),details);
+}
 function revokePreview() {
   if (previewURL) URL.revokeObjectURL(previewURL);
   previewURL = null;
@@ -135,9 +164,9 @@ function fileData(file) {
   });
 }
 
-function imageEditor(product) {
+function imageEditor(product, headingText = "Изображение товара") {
   const wrapper = el("div");
-  const heading = el("label", "", "Изображение товара");
+  const heading = el("label", "", headingText);
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
@@ -655,10 +684,16 @@ function renderProduct(product) {
   );
   if(product.can_share) controls.append(button("Поделиться",()=>shareProduct(product),"share-button"));
   if(!archived&&!product.can_manage&&(product.can_copy||!user))controls.append(copyAction(product));
-  if(product.reservation_status==="free") controls.append(button("Зарезервировать подарок",async()=>{await api("/products/"+product.id+"/reserve","POST");await load();},"outline reserve-button"));
+  if(product.reservation_status==="free") controls.append(button("Тайно зарезервировать",()=>{
+    beginForm("Тайное резервирование",[
+      el("p","","Хочешь подготовить подарок «"+product.name+"»?"),
+      el("p","upload-help","Владелец не увидит ни резерв, ни твоё имя. Другие авторизованные посетители увидят, что подарок уже занят. Это не покупка и не оплата."),
+      el("p","upload-help","Снять резерв можно в любой момент в разделе «Мои резервы».")
+    ],async()=>{await api("/products/"+product.id+"/reserve","POST");},null,"Зарезервировать");
+  },"outline reserve-button"));
   if(product.reservation_status==="mine") controls.append(button("Снять мой резерв",async()=>{await api("/products/"+product.id+"/reserve","DELETE");await load();},"outline reserve-button"));
   if(product.reservation_status==="reserved") info.append(el("p","reserved-label","Подарок уже зарезервирован"));
-  if(product.reservation_status==="mine") info.append(el("p","reserved-label","Подарок зарезервирован тобой"));
+  if(product.reservation_status==="mine") info.append(el("p","reserved-label","Твой тайный резерв"));
   if(!user && !product.can_manage && !archived) controls.append(button("Войти, чтобы зарезервировать",()=>authForm(false),"quiet"));
   if(!product.can_edit_offers && !archived && !user) info.append(el("p","upload-help","Для редактирования предложений требуется вход."));
 
@@ -919,7 +954,7 @@ async function load() {
       const [products,summary,currentProfile]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery()),
         profileUsername?api("/profile/"+encodeURIComponent(profileUsername)):Promise.resolve(user)]);
       if(id!==loadId)return;
-      profile=currentProfile;syncSubscriptionButtons();
+      profile=currentProfile;syncSubscriptionButtons();renderProfile();
       renderSummary(summary);render(products);
     }
   } catch (error) {
@@ -1051,7 +1086,7 @@ function firstPasswordForm(){
   });
 }
 function privacyUi(){
-  const labels={public:"Публичный — по ссылке",authenticated:"Только авторизованные посетители",private:"Только я"};
+  const labels={public:"Публичный",authenticated:"Только авторизованные посетители",private:"Только я"};
   const status=$("visibility-status");
   status.hidden=!ownsList||user.visibility==="public";
   status.textContent=ownsList?"Доступ: "+(labels[user.visibility]||labels.public):"";
@@ -1063,26 +1098,42 @@ function profileForm(){
   const username=field({label:"Логин",value:user.username,required:true,maxLength:32});
   username.input.pattern="[A-Za-z0-9_]{3,32}";
   username.input.autocomplete="username";
-  beginForm("Редактировать профиль",[name.wrapper,username.wrapper,
-    el("p","upload-help","Логин — от 3 до 32 латинских букв, цифр или подчёркиваний. При его смене ссылка на вишлист изменится. Ссылки на отдельные желания останутся прежними.")
+  const bio=field({label:"О себе",value:user.bio,multiline:true,maxLength:500,placeholder:"Например, люблю книги и необычные подарки"});
+  const birthday=field({label:"Дата рождения (необязательно)",value:user.birthday,type:"date",min:"1900-01-01"});
+  const today=new Date();birthday.input.max=[today.getFullYear(),String(today.getMonth()+1).padStart(2,"0"),String(today.getDate()).padStart(2,"0")].join("-");
+  const shareBirthday=el("input");shareBirthday.type="checkbox";shareBirthday.checked=!!user.show_birthday;
+  const birthdayLabel=el("label","filter-check");birthdayLabel.append(shareBirthday,document.createTextNode(" Показывать день и месяц рождения"));
+  const photo=imageEditor({image_url:user.avatar_url},"Аватар");
+  photo.node.classList.add("avatar-editor");
+  beginForm("Редактировать профиль",[photo.node,name.wrapper,username.wrapper,bio.wrapper,birthday.wrapper,birthdayLabel,
+    el("p","upload-help","Год рождения виден только тебе. Аватар, описание и опубликованный день рождения доступны тем, кто может видеть твой вишлист."),
+    el("p","upload-help","При смене логина изменится ссылка на вишлист; ссылки на отдельные желания и подписки сохранятся.")
   ],async()=>{
-    user=await api("/auth/profile","PUT",{username:username.input.value,display_name:name.input.value});
-    location.replace("/");
-  });
+    const oldUsername=user.username;
+    const avatar=await photo.value();
+    const payload={username:username.input.value,display_name:name.input.value,bio:bio.input.value,
+      birthday:birthday.input.value||null,show_birthday:shareBirthday.checked};
+    if(avatar!==undefined)payload.avatar_data=avatar;
+    user=await api("/auth/profile","PUT",payload);
+    if(oldUsername!==user.username&&profileUsername===oldUsername){location.replace("/");return;}
+    if(ownsList){profile=user;renderProfile();}
+    syncAccountProfile();
+  },file=>photo.paste(file));
 }
 function settingsForm() {
   const profileBlock=el("section","telegram-settings");
-  profileBlock.append(el("h3","","Профиль"),el("p","profile-summary",user.display_name+" · @"+user.username),
-                      button("Изменить имя и логин",profileForm,"outline"));
+  const profileSummary=el("div","settings-profile");
+  profileSummary.append(avatarPicture(user),el("p","profile-summary",user.display_name+" · @"+user.username));
+  profileBlock.append(el("h3","","Профиль"),profileSummary,button("Редактировать профиль",profileForm,"outline"));
   const visibilityLabel=el("label","","Кто может видеть вишлист");
   const visibility=document.createElement("select");
-  for(const [value,title] of [["public","Все, у кого есть ссылка"],["authenticated","Только авторизованные посетители"],["private","Только я"]]){
+  for(const [value,title] of [["public","Все посетители"],["authenticated","Только авторизованные посетители"],["private","Только я"]]){
     const option=el("option","",title);option.value=value;visibility.append(option);
   }
   visibility.value=user.visibility||"public";visibilityLabel.append(visibility);
   const visibilityHint=el("p","upload-help");
   function visibilityHelp(){
-    visibilityHint.textContent=visibility.value==="private"?"Список, отдельные желания, комментарии, фото и история цен закрыты для остальных пользователей.":visibility.value==="authenticated"?"Открыть список и отдельные желания можно только после входа.":"Любой, у кого есть ссылка, может просмотреть активные желания.";
+    visibilityHint.textContent=visibility.value==="private"?"Список, профиль, фото и отдельные желания закрыты и не появляются в поиске.":visibility.value==="authenticated"?"Открыть и найти список или профиль можно только после входа.":"Список и профиль доступны всем, в том числе через поиск пользователей.";
   }
   visibility.addEventListener("change",visibilityHelp);visibilityHelp();
   const label=el("label","setting-option");
@@ -1173,7 +1224,7 @@ function backupPanel(){
     const body=await response.json();if(!response.ok){result.textContent=body.detail||"Не удалось импортировать";return;}
     result.textContent="Добавлено желаний: "+body.imported;input.value="";await load();
   },"red");
-  showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, ручной порядок, архив и историю цен. Аккаунты, комментарии, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
+  showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, ручной порядок, архив и историю цен. Аккаунты, данные профиля, подписки, комментарии, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
 }
 async function subscriptionsPanel(){
   const rows=await api("/subscriptions"),list=el("div","activity-list");
@@ -1197,20 +1248,73 @@ async function subscriptionsPanel(){
     },"outline");
     item.append(info,remove);list.append(item);
   }
-  if(!rows.length)list.append(el("p","","Пока нет подписок."),el("p","upload-help","Открой вишлист друга по ссылке и нажми «Подписаться», чтобы сохранить его здесь."));
+  if(!rows.length)list.append(el("p","","Пока нет подписок."),el("p","upload-help","Найди друга или открой его вишлист по ссылке и нажми «Подписаться»."),button("Найти пользователей",userSearchPanel,"outline"));
   showPanel("Мои подписки",[error,list]);
 }
 async function reservationsPanel(){
   const rows=await api("/reservations"),list=el("div","activity-list");
+  const error=el("p","form-error");error.hidden=true;error.setAttribute("role","alert");
   for(const entry of rows){
-    const item=el("article","activity-item"),link=el("a","reserved-link",entry.name);
-    link.href="/wish/"+entry.product_id;
-    item.append(link,el("p","activity-detail","Вишлист @"+entry.owner_username+" · "+dateTime(entry.created_at)),
-      button("Снять резерв",async()=>{await api("/products/"+entry.product_id+"/reserve","DELETE");await reservationsPanel();await load();},"outline"));
+    const item=el("article","activity-item subscription-item"),info=el("div","subscription-info");
+    if(entry.available){
+      const link=el("a","reserved-link",entry.name);link.href="/wish/"+entry.product_id;
+      info.append(link,el("p","activity-detail","Вишлист @"+entry.owner_username+" · "+dateTime(entry.created_at)));
+    }else{
+      info.append(el("strong","","Желание недоступно"),el("p","upload-help","Владелец закрыл доступ. Резерв от "+dateTime(entry.created_at)+"."));
+    }
+    item.append(info,button("Снять резерв",async()=>{
+      try{
+        await api("/reservations/"+entry.product_id,"DELETE");
+        if(panelDialog.open&&list.isConnected)await reservationsPanel();
+        await load();
+      }catch(e){error.textContent=e.message;error.hidden=false;}
+    },"outline"));
     list.append(item);
   }
   if(!rows.length)list.append(el("p","upload-help","У тебя пока нет зарезервированных подарков."));
-  showPanel("Мои резервы",[list]);
+  showPanel("Мои резервы",[el("p","upload-help","Эти записи видишь только ты. Владельцам вишлистов резервы не показываются."),error,list]);
+}
+function userSearchPanel(){
+  const query=field({label:"Имя или логин",type:"search",maxLength:80,placeholder:"Например, Дарья или @dasha"});
+  const status=el("p","upload-help","Введи не менее двух символов.");status.setAttribute("aria-live","polite");
+  const list=el("div","activity-list user-results");
+  let serial=0,timer,offset=0;
+  let more=button("Показать ещё",()=>search(true),"outline");more.hidden=true;
+  const active=()=>panelDialog.open&&list.isConnected;
+  async function search(append=false){
+    const value=query.input.value.trim(),id=++serial;
+    if(!append){offset=0;list.replaceChildren();}
+    more.hidden=true;
+    if(value.replace(/^@/,"").trim().length<2){status.textContent="Введи не менее двух символов.";return;}
+    status.textContent="Поиск…";
+    try{
+      const params=new URLSearchParams({q:value,limit:"20",offset:String(offset)});
+      const rows=await api("/users/search?"+params);
+      if(!active()||id!==serial)return;
+      for(const entry of rows){
+        const link=el("a","activity-item user-search-result");
+        link.href="/u/"+encodeURIComponent(entry.username);
+        const info=el("div","subscription-info");
+        info.append(el("strong","",entry.display_name),el("span","activity-detail","@"+entry.username));
+        link.append(avatarPicture(entry),info,el("span","search-arrow","→"));list.append(link);
+      }
+      offset+=rows.length;
+      status.textContent=offset?"Найдено: "+offset+(rows.length===20?" или больше":""):"Пользователи не найдены.";
+      more.hidden=rows.length!==20;
+    }catch(error){if(active()&&id===serial)status.textContent=error.message;}
+  }
+  query.input.addEventListener("input",()=>{
+    clearTimeout(timer);serial++;offset=0;list.replaceChildren();more.hidden=true;
+    status.textContent=query.input.value.trim().length<2?"Введи не менее двух символов.":"Поиск…";
+    timer=setTimeout(()=>{if(active())search();},200);
+  });
+  showPanel("Найти пользователей",[query.wrapper,status,list,more]);
+  query.input.focus();
+}
+function syncAccountProfile(){
+  const control=$("account-name");control.hidden=!user;
+  control.replaceChildren();
+  if(user)control.append(avatarPicture(user),el("span","","@"+user.username));
 }
 function syncTheme(){
   const dark=document.documentElement.dataset.theme==="dark";
@@ -1238,7 +1342,9 @@ function wireAccount(){
   $("subscriptions-btn").addEventListener("click",async()=>{try{await subscriptionsPanel();}catch(error){showPanel("Мои подписки",[el("p","form-error",error.message)]);}});
   for(const id of ["subscribe-list","subscribe-detail"])$(id).addEventListener("click",toggleSubscription);
   $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(error.message);}});
-  $("account-name").textContent=user?"@"+user.username:"";
+  syncAccountProfile();
+  $("account-name").addEventListener("click",profileForm);
+  $("find-users-btn").addEventListener("click",userSearchPanel);
   for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
   for(const id of ["register-btn","welcome-register"])$(id).addEventListener("click",()=>authForm(true));
   $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(error.message);}});
@@ -1260,7 +1366,7 @@ async function initialize(){
       activeSort=ownsList?"price_asc":"manual";
       try{const saved=localStorage.getItem("wishtrack-sort:"+profile.username);if(["manual","price_asc","price_desc","newest","priority"].includes(saved))activeSort=saved;}catch(e){}
       $("sort").value=activeSort;
-      privacyUi();syncSubscriptionButtons();
+      privacyUi();syncSubscriptionButtons();renderProfile();
       $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
       $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
       document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;
