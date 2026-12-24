@@ -1047,6 +1047,12 @@ def test_frontend_cache_and_dom_contract(client):
         revision = sha256(asset.content).hexdigest()[:16]
         if filename == "style.css":
             assert f'"/static/{filename}?v={revision}"' in response.text
+            font_path = "/static/fonts/OpenSans-ExtraBold.ttf"
+            font = client.get(font_path)
+            assert font.status_code == 200 and font.content.startswith(b"\x00\x01\x00\x00")
+            font_revision = sha256(font.content).hexdigest()[:16]
+            assert f'{font_path}?v={font_revision}' in asset.text
+            assert client.get("/static/fonts/OpenSans-LICENSE.txt").status_code == 200
         if filename == "script.js":
             assert '<script src="/static/script.js' not in response.text
             assert "<script>\n" + asset.text.replace("</script", "<\\/script") + "\n</script>" in response.text
