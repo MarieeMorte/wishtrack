@@ -5,6 +5,7 @@ const confirmDialog = $("confirm-dialog");
 const form = $("form");
 const expanded = new Set();
 let saveAction = null;
+let pasteImageAction = null;
 let confirmAction = null;
 let previewURL = null;
 const money = value => new Intl.NumberFormat("ru-RU", {
@@ -124,24 +125,29 @@ function imageEditor(product) {
   const preview = el("div");
   const controls = el("div", "upload-controls");
   const help = el("p", "upload-help", "JPG, PNG, WebP · до 5 МБ");
+  const hint = el("p", "upload-hint", "Или вставьте из буфера обмена: ");
+  hint.append(el("kbd", "", "Ctrl + V"));
+  hint.append(" / ", el("kbd", "", "⌘ + V"));
+  let selectedFromClipboard = false;
   let selected = null, remove = false;
   const fileLabel = el("span","file-name");
   const chooseButton = button("Выбрать фото", () => input.click(), "outline");
+  fileLabel.setAttribute("aria-live", "polite");
   function refresh(src) {
     preview.replaceChildren(picture(src, "Предпросмотр изображения"));
     clearButton.hidden = !src;
-    fileLabel.textContent = selected ? selected.name : src ? "Фото загружено" : "Файл не выбран";
+    fileLabel.textContent = selected ? (selectedFromClipboard ? "Фото из буфера обмена" : selected.name) : src ? "Фото загружено" : "Файл не выбран";
   }
   const clearButton = button("Убрать фото", () => {
     selected = null;
+    selectedFromClipboard = false;
     remove = true;
     input.value = "";
     revokePreview();
     refresh(null);
   }, "quiet danger");
-  input.addEventListener("change", () => {
+  function selectPhoto(file, fromClipboard = false) {
     formError();
-    const file = input.files[0];
     if (!file) return;
     if (!/\.(jpe?g|png|webp)$/i.test(file.name) && !["image/jpeg","image/png","image/webp"].includes(file.type)) {
       input.value = "";
@@ -154,17 +160,21 @@ function imageEditor(product) {
       return;
     }
     selected = file;
+    selectedFromClipboard = fromClipboard;
     remove = false;
+    input.value = "";
     revokePreview();
     previewURL = URL.createObjectURL(file);
     refresh(previewURL);
-  });
-  controls.append(input, chooseButton, fileLabel, help, clearButton);
+  }
+  input.addEventListener("change", () => selectPhoto(input.files[0]));
+  controls.append(input, chooseButton, fileLabel, hint, help, clearButton);
   area.append(preview, controls);
   wrapper.append(heading, area);
   refresh(product?.image_url || null);
   return {
     node: wrapper,
+    paste(file) { selectPhoto(file, true); },
     async value() {
       if (selected) return await fileData(selected);
       if (remove) return null;
@@ -210,11 +220,12 @@ function offerEditor() {
   };
 }
 
-function beginForm(title, nodes, onSave) {
+function beginForm(title, nodes, onSave, onPasteImage = null) {
   $("dialog-title").textContent = title;
   $("fields").replaceChildren(...nodes);
   formError();
   saveAction = onSave;
+  pasteImageAction = onPasteImage;
   dialog.showModal();
   $("fields").querySelector("input,textarea")?.focus();
 }
@@ -233,7 +244,8 @@ function productForm(product) {
       if (photo !== undefined) data.image_data = photo;
       const saved = await api(product ? "/products/" + product.id : "/products", product ? "PUT" : "POST", data);
       if (!product && saved.offers.length) expanded.add(saved.id);
-    }
+    },
+    file => image.paste(file)
   );
 }
 
@@ -252,7 +264,20 @@ function closeDialog() { if (!$("save").disabled) dialog.close(); }
 $("close-dialog").addEventListener("click", closeDialog);
 $("cancel").addEventListener("click", closeDialog);
 dialog.addEventListener("cancel", e => { if ($("save").disabled) e.preventDefault(); });
-dialog.addEventListener("close", revokePreview);
+dialog.addEventListener("close", () => {
+  if (dialog.open) return;
+  pasteImageAction = null;
+  revokePreview();
+});
+dialog.addEventListener("paste", event => {
+  // Не перехватываем обычную вставку текста или ссылки.
+  if (!dialog.open || !pasteImageAction || $("save").disabled || !event.clipboardData) return;
+  const imageItem = [...event.clipboardData.items].find(item => item.kind === "file" && item.type.startsWith("image/"));
+  const file = imageItem?.getAsFile() || [...event.clipboardData.files].find(item => item.type.startsWith("image/"));
+  if (!file) return;
+  event.preventDefault();
+  pasteImageAction(file);
+});
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (!saveAction || $("save").disabled) return;
