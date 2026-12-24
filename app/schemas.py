@@ -79,6 +79,8 @@ class ProductOutput(BaseModel):
     owner_username: str | None = None
     can_manage: bool = False
     can_share: bool = True
+    can_copy: bool = False
+    copied_product_id: int | None = None
     comment_count: int = 0
     can_comment: bool = False
     manual_position: int | None = None

@@ -609,6 +609,29 @@ async function loadComments(product,panel){
   await next();
 }
 
+function copiedLink(id){
+  const link=el("a","button outline copied-link","✓ В моём вишлисте");
+  link.href="/wish/"+id;
+  link.title="Открыть добавленное желание";
+  link.setAttribute("aria-label","Открыть добавленное желание в моём вишлисте");
+  return link;
+}
+function copyAction(product){
+  if(product.copied_product_id)return copiedLink(product.copied_product_id);
+  const control=button("＋ В мой вишлист",async()=>{
+    if(!user){authForm(false);return;}
+    const copied=await api("/products/"+product.id+"/copy","POST");
+    product.copied_product_id=copied.id;
+    if(control.isConnected){
+      const link=copiedLink(copied.id);
+      control.replaceWith(link);
+      link.focus();
+    }
+  },"gold copy-action");
+  control.title=user?"Создать независимую копию желания в своём вишлисте":"Войди, чтобы добавить желание к себе";
+  return control;
+}
+
 function renderProduct(product) {
   const archived=Boolean(product.archived_at);
   const card = el("article", "product"+(archived?" archived":""));
@@ -631,6 +654,7 @@ function renderProduct(product) {
     button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "quiet danger"),
   );
   if(product.can_share) controls.append(button("Поделиться",()=>shareProduct(product),"share-button"));
+  if(!archived&&!product.can_manage&&(product.can_copy||!user))controls.append(copyAction(product));
   if(product.reservation_status==="free") controls.append(button("Зарезервировать подарок",async()=>{await api("/products/"+product.id+"/reserve","POST");await load();},"outline reserve-button"));
   if(product.reservation_status==="mine") controls.append(button("Снять мой резерв",async()=>{await api("/products/"+product.id+"/reserve","DELETE");await load();},"outline reserve-button"));
   if(product.reservation_status==="reserved") info.append(el("p","reserved-label","Подарок уже зарезервирован"));
@@ -1084,7 +1108,7 @@ async function statsPanel() {
   progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
   showPanel("Статистика",[grid,progress,barGroup("Приоритет активных желаний",Object.entries(stats.priority).map(([k,v])=>[priorityNames[k],v])),barGroup("Предложения по магазинам",Object.entries(stats.shops))]);
 }
-const activityLabels={product_created:"Желание добавлено",product_updated:"Желание изменено",product_deleted:"Желание удалено",offer_created:"Предложение добавлено",offer_updated:"Предложение изменено",offer_deleted:"Предложение удалено",offer_confirmed:"Цена подтверждена",archived:"Желание исполнено",restored:"Желание восстановлено",settings:"Настройки изменены",import:"Импорт",profile_updated:"Профиль изменён",reordered:"Изменён порядок желаний",comment_created:"Комментарий добавлен",comment_updated:"Комментарий изменён",comment_deleted:"Комментарий удалён"};
+const activityLabels={product_created:"Желание добавлено",product_copied:"Желание скопировано",product_updated:"Желание изменено",product_deleted:"Желание удалено",offer_created:"Предложение добавлено",offer_updated:"Предложение изменено",offer_deleted:"Предложение удалено",offer_confirmed:"Цена подтверждена",archived:"Желание исполнено",restored:"Желание восстановлено",settings:"Настройки изменены",import:"Импорт",profile_updated:"Профиль изменён",reordered:"Изменён порядок желаний",comment_created:"Комментарий добавлен",comment_updated:"Комментарий изменён",comment_deleted:"Комментарий удалён"};
 async function activityPanel(){
   const list=el("div","activity-list");let offset=0;
   const more=button("Показать ещё",async()=>{await next();},"outline");

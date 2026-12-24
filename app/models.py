@@ -150,6 +150,14 @@ class ProductOwner(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
 
 
+class ProductCopy(Base):
+    """Отметка копирования: исходное желание и новая карточка независимы."""
+    __tablename__ = "product_copies"
+    source_product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    copied_product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), unique=True, index=True)
+
+
 class Reservation(Base):
     __tablename__ = "gift_reservations"
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)

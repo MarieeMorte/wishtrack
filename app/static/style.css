@@ -386,3 +386,7 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 [data-theme="dark"] .telegram-code{background:#423325;color:#f5d291;border-color:#886b43}
 [data-theme="dark"] .telegram-button{background:#147ba9;color:white;border-color:#147ba9}
 [data-theme="dark"] .telegram-button:hover{background:#10658f;border-color:#10658f}
+
+/* Копирование доступного чужого желания. */
+.product-controls .copied-link{display:inline-flex;align-items:center;text-decoration:none;line-height:1.3}
+.product-controls .copy-action{font-weight:750}

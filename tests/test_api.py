@@ -712,7 +712,7 @@ def test_existing_database_without_new_tables_starts_without_data_loss(tmp_path)
         pid=product(old,"Старое желание")
         offer(old,pid,"https://ozon.ru/old",123)
     engine=make_engine(database)
-    for name in ("product_comments","product_order","user_list_settings"):
+    for name in ("product_copies","product_comments","product_order","user_list_settings"):
         Base.metadata.tables[name].drop(engine)
     engine.dispose()
     with TestClient(create_app(database),headers=HEADERS) as updated:
@@ -721,3 +721,93 @@ def test_existing_database_without_new_tables_starts_without_data_loss(tmp_path)
         assert updated.get(f"/api/products/{pid}").json()["offers"][0]["price"]=="123.00"
         assert updated.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).status_code==200
         assert updated.post(f"/api/products/{pid}/comments",json={"body":"Новый комментарий"}).status_code==201
+
+
+def test_copy_access_deduplication_and_independent_data(client):
+    from app.models import ProductCopy
+    from sqlalchemy import select
+    source=client.post("/api/products",json={
+        "name":"Чужие наушники","description":"Описание источника","priority":"high","image_data":make_image_data(),
+        "offers":[{"url":"https://ozon.ru/item","price":"500"},{"url":"https://wildberries.ru/item","price":"700"}]
+    }).json()
+    sid=source["id"]
+    offer_id=source["offers"][0]["id"]
+    assert client.put(f"/api/offers/{offer_id}",json={"url":"https://ozon.ru/item","price":"450"}).status_code==200
+    with Session(client.app.state.engine) as session:
+        session.get(Offer,offer_id).updated_at=datetime.now(timezone.utc)-timedelta(days=40)
+        session.commit()
+    assert client.post(f"/api/products/{sid}/comments",json={"body":"Комментарий источника"}).status_code==201
+    guest=TestClient(client.app,headers=HEADERS)
+    other=visitor(client,"copyreader")
+    reserver=visitor(client,"reserver")
+    assert reserver.post(f"/api/products/{sid}/reserve").status_code==200
+    path=f"/api/products/{sid}/copy"
+    assert guest.post(path).status_code==401
+    assert client.post(path).status_code==409
+    assert client.get(f"/api/products/{sid}").json()["can_copy"] is False
+    assert guest.get(f"/api/products/{sid}").json()["copied_product_id"] is None
+    assert other.get(f"/api/products/{sid}").json()["can_copy"] is True
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).status_code==200
+    assert other.post(path).status_code==404
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"authenticated"}).status_code==200
+
+    src=other.get(f"/api/products/{sid}").json()
+    assert src["reservation_status"]=="reserved" and src["offers"][0]["is_stale"]
+    made=other.post(path)
+    assert made.status_code==201,made.text
+    clone=made.json();cid=clone["id"]
+    assert cid!=sid and clone["owner_username"]=="copyreader" and clone["can_manage"]
+    assert clone["name"]==src["name"] and clone["description"]==src["description"]
+    assert clone["priority"]=="normal" and clone["archived_at"] is None and clone["manual_position"] is None
+    assert clone["comment_count"]==0 and clone["reservation_status"] is None
+    assert clone["image_url"]!=src["image_url"]
+    assert other.get(clone["image_url"]).content==other.get(src["image_url"]).content
+    assert clone["offers"][0]["id"]!=src["offers"][0]["id"]
+    assert clone["offers"][0]["price"]==src["offers"][0]["price"]
+    assert clone["offers"][0]["updated_at"]==src["offers"][0]["updated_at"]
+    assert clone["offers"][0]["is_stale"] is True
+    assert [(o["url"],o["price"]) for o in clone["offers"]]==[(o["url"],o["price"]) for o in src["offers"]]
+    history=other.get(f"/api/products/{cid}/history").json()
+    assert len(history)==2 and all(point["kind"]=="baseline" for point in history)
+    assert other.get(f"/api/products/{cid}/comments").json()==[]
+    assert any(a["action"]=="product_copied" for a in other.get("/api/activity").json())
+    assert not any(a["action"]=="product_copied" for a in client.get("/api/activity").json())
+    assert other.get(f"/api/products/{sid}").json()["copied_product_id"]==cid
+    assert reserver.get(f"/api/products/{sid}").json()["copied_product_id"] is None
+    assert other.post(path).status_code==200
+    assert other.post(path).json()["id"]==cid
+    assert len(other.get("/api/products").json())==1
+
+    # Оригинал и копия изменяются независимо, даже после закрытия или удаления оригинала.
+    assert other.put(f"/api/products/{cid}",json={"name":"Моя карточка","description":"Своя"}).status_code==200
+    assert other.put(f"/api/offers/{clone['offers'][0]['id']}",json={"url":"https://ozon.ru/item","price":"390"}).status_code==200
+    assert client.get(f"/api/products/{sid}").json()["name"]==src["name"]
+    assert client.get(f"/api/products/{sid}").json()["offers"][0]["price"]==src["offers"][0]["price"]
+    assert other.delete(f"/api/products/{cid}").status_code==204
+    assert other.get(f"/api/products/{sid}").json()["copied_product_id"] is None
+    again=other.post(path)
+    assert again.status_code==201 and again.json()["id"]!=cid
+    new_id=again.json()["id"]
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).status_code==200
+    assert other.post(path).status_code==404
+    assert other.get(f"/api/products/{new_id}").status_code==200
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"public"}).status_code==200
+    assert client.post(f"/api/products/{sid}/archive",json={}).status_code==200
+    assert other.post(path).status_code==404
+    assert client.delete(f"/api/products/{sid}").status_code==204
+    assert other.get(f"/api/products/{new_id}").status_code==200
+    with Session(client.app.state.engine) as session:
+        assert not session.scalars(select(ProductCopy)).all()
+
+
+def test_copy_without_offers_and_source_account_deletion(client):
+    sid=product(client,"Простое желание")
+    other=visitor(client,"independent")
+    copied=other.post(f"/api/products/{sid}/copy")
+    assert copied.status_code==201,copied.text
+    result=copied.json()
+    assert not result["offers"] and result["min_price"] is None and result["image_url"] is None
+    assert client.request("DELETE","/api/auth/account",json={"username":"dasha"}).status_code==204
+    assert other.get(f"/api/products/{result['id']}").status_code==200
+    assert other.get("/api/auth/me").json()["setup_required"] is False
+    assert len(other.get("/api/products").json())==1

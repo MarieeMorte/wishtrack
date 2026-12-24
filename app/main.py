@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
 from .images import decode_image
-from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, utc_now
+from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, ProductCopy, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
@@ -96,7 +96,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.3.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.4.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
@@ -470,6 +470,61 @@ def create_app(database_url=None):
         session.commit()
         session.refresh(product)
         return output_product(session,product,viewer,viewer)
+
+    @app.post("/api/products/{product_id}/copy", response_model=ProductOutput, status_code=201)
+    def copy_product(product_id: int, request: Request, response: Response,
+                     session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        # Сначала проверяем доступ: закрытые и архивные товары не копируются.
+        # Блокировка источника и уникальный ключ пары (источник, получатель)
+        # предотвращают дубликаты от одновременных запросов.
+        source = locked_product(session, product_id)
+        owner = access_product(session, source, viewer)
+        if is_owner(owner, viewer):
+            raise HTTPException(409, "Это желание уже в твоём вишлисте")
+
+        def existing_copy():
+            link = session.get(ProductCopy, (product_id, viewer.id))
+            if link:
+                product = session.get(Product, link.copied_product_id)
+                link_owner = session.get(ProductOwner, product.id) if product else None
+                if link_owner and link_owner.user_id == viewer.id:
+                    return product
+            return None
+
+        existing = existing_copy()
+        if existing:
+            response.status_code = 200
+            return output_product(session, existing, viewer, viewer)
+
+        # Копируются данные, а не ссылки на строки исходного владельца.
+        # Возраст текущих цен сохраняется: копирование не является их подтверждением.
+        product = Product(name=source.name, description=source.description,
+                          preferences=ProductPreferences(priority="normal"))
+        if source.image:
+            product.image = ProductImage(data=source.image.data, revision=uuid4().hex)
+        product.offers = [
+            Offer(marketplace=o.marketplace, url=o.url, price=o.price, updated_at=o.updated_at)
+            for o in source.offers
+        ]
+        session.add(product)
+        try:
+            session.flush()
+            session.add(ProductOwner(product_id=product.id, user_id=viewer.id))
+            session.add(ProductCopy(source_product_id=source.id, user_id=viewer.id, copied_product_id=product.id))
+            session.add_all(price_point(offer, "baseline") for offer in product.offers)
+            record_activity(session, viewer, viewer, "product_copied", product.name)
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            # Конкурирующая копия могла быть создана в первой транзакции.
+            existing = existing_copy()
+            if existing:
+                response.status_code = 200
+                return output_product(session, existing, viewer, viewer)
+            raise HTTPException(409, "Не удалось добавить желание. Обнови страницу и попробуй снова.") from None
+        session.refresh(product)
+        return output_product(session, product, viewer, viewer)
 
     @app.get("/api/products/{product_id}", response_model=ProductOutput)
     def get_product(request: Request, product_id: int, session: Session = Depends(get_session)):

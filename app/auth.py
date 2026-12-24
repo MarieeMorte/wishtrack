@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request, Response
 from sqlalchemy import select, delete, func
 from sqlalchemy.exc import IntegrityError
 
-from .models import User, LoginSession, Product, ProductOwner, Activity, Reservation, ProductComment, utc_now
+from .models import User, LoginSession, Product, ProductOwner, Activity, Reservation, ProductComment, ProductCopy, utc_now
 from .schemas import RegisterInput, aware, UserOutput
 
 COOKIE = "wishtrack_session"
@@ -183,6 +183,11 @@ def output_product(session, product, owner, viewer):
     result.owner_username = owner.username
     result.can_manage = is_owner(owner, viewer)
     result.can_share = wishlist_visibility(owner) != "private" and not is_archived(product)
+    result.can_copy = bool(viewer and not result.can_manage and not is_archived(product))
+    if result.can_copy:
+        copy = session.get(ProductCopy, (product.id, viewer.id))
+        if copy:
+            result.copied_product_id = copy.copied_product_id
     result.can_comment = bool(viewer and not is_archived(product))
     result.comment_count = session.scalar(select(func.count(ProductComment.id)).where(
         ProductComment.product_id == product.id))
