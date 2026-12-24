@@ -337,6 +337,11 @@ def test_owner_visitor_isolation_and_offer_permissions(client):
     assert guest.get("/api/products").status_code==401
     assert other.get("/api/products").json()==[]
     assert guest.get("/api/products?username=dasha").json()[0]["id"]==pid
+    assert client.get("/api/auth/me").json()["user"]["require_login_for_offers"] is True
+    assert not guest.get(f"/api/products/{pid}").json()["can_edit_offers"]
+    assert guest.post(f"/api/products/{pid}/offers",json={"url":"https://ozon.ru/item","price":500}).status_code==403
+    assert other.get(f"/api/products/{pid}").json()["can_edit_offers"]
+    assert client.put("/api/settings",json={"require_login_for_offers":False}).status_code==200
     assert guest.get(f"/api/products/{pid}").json()["can_edit_offers"]
     assert other.put(f"/api/products/{pid}",json={"name":"Взлом"}).status_code==403
     assert other.delete(f"/api/products/{pid}").status_code==403
@@ -492,3 +497,69 @@ def test_discard_legacy_cli_allows_fresh_registration(tmp_path, monkeypatch, cap
         register(test_client)
         assert test_client.get("/api/products").json()==[]
         assert product(test_client,"Новое желание")
+
+
+
+def test_delete_account_cascades_and_preserves_other_users(client):
+    from app.models import User, LoginSession, Product, ProductOwner, ProductImage, ProductPreferences, PricePoint, Reservation, Activity
+    from app.auth import legacy_ids
+    from sqlalchemy import select
+
+    # Активное и архивное желание, изображение, предложение и история цены.
+    active=client.post("/api/products",json={"name":"Удалить","image_data":make_image_data(),
+        "offers":[{"url":"https://ozon.ru/item","price":"500"}]}).json()
+    pid=active["id"]
+    archived=product(client,"Архив")
+    assert client.post(f"/api/products/{archived}/archive",json={}).status_code==200
+    other=visitor(client,"visitor")
+    other_pid=product(other,"Чужое желание")
+    assert other.post(f"/api/products/{pid}/reserve").status_code==200
+    assert client.post(f"/api/products/{other_pid}/reserve").status_code==200
+    retained_offer=offer(client,other_pid,"https://ozon.ru/retained",123)
+    second=TestClient(client.app,headers=HEADERS)
+    assert second.post("/api/auth/login",json=ACCOUNT).status_code==200
+
+    guest=TestClient(client.app,headers=HEADERS)
+    endpoint="/api/auth/account"
+    assert guest.request("DELETE",endpoint,json={"username":"dasha"}).status_code==401
+    assert other.request("DELETE",endpoint,json={"username":"dasha"}).status_code==400
+    assert client.request("DELETE",endpoint,json={"username":"visitor"}).status_code==400
+    assert client.request("DELETE",endpoint,json={"username":"dasha"},headers={"Sec-Fetch-Site":"cross-site"}).status_code==403
+    assert client.get(f"/api/products/{pid}").status_code==200
+
+    with Session(client.app.state.engine) as session:
+        uid=session.scalar(select(User.id).where(User.username=="dasha"))
+        assert session.get(ProductImage,pid)
+        assert session.scalar(select(PricePoint.id).where(PricePoint.product_id==pid))
+        assert session.scalar(select(LoginSession.token_hash).where(LoginSession.user_id==uid).limit(1))
+
+    response=client.request("DELETE",endpoint,json={"username":"dasha"})
+    assert response.status_code==204,response.text
+    assert client.cookies.get("wishtrack_session") is None
+    assert client.get("/api/auth/me").json()["user"] is None
+    assert second.get("/api/auth/me").json()["user"] is None
+    assert second.get("/api/products").status_code==401
+    assert guest.get("/api/profile/dasha").status_code==404
+    for item in (pid,archived):
+        for suffix in ("","/image","/history"):
+            assert guest.get(f"/api/products/{item}{suffix}").status_code==404
+    assert other.get("/api/products").json()[0]["id"]==other_pid
+    assert other.get(f"/api/products/{other_pid}").json()["offers"][0]["id"]==retained_offer["id"]
+    assert other.get("/api/reservations").json()==[]
+    assert any(a["actor"]=="Удалённый пользователь" and a["action"]=="offer_created"
+               for a in other.get("/api/activity").json())
+    with Session(client.app.state.engine) as session:
+        assert session.get(User,uid) is None
+        for item in (pid,archived):
+            for model in (Product,ProductOwner,ProductPreferences,ProductImage,Reservation):
+                assert session.get(model,item) is None
+            assert session.scalar(select(PricePoint.id).where(PricePoint.product_id==item)) is None
+            assert session.scalar(select(Offer.id).where(Offer.product_id==item)) is None
+        assert session.get(Reservation,other_pid) is None
+        assert session.scalar(select(Activity.id).where(Activity.owner_id==uid)) is None
+        assert session.scalar(select(LoginSession.token_hash).where(LoginSession.user_id==uid)) is None
+        assert not legacy_ids(session)
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==401
+    register(client)
+    assert client.get("/api/products").json()==[]
+    assert client.get("/api/auth/me").json()["user"]["require_login_for_offers"] is True

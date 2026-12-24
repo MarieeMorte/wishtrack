@@ -77,6 +77,7 @@ def test_new_account_single_use_browser_bound_and_stable_id(client):
     username=response.json()["user"]["username"]
     me=client.get("/api/auth/me").json()
     assert me["telegram_linked"] and not me["has_password"]
+    assert me["user"]["require_login_for_offers"] is True
     assert finish(client,data).status_code==404
     assert client.post("/api/products",json={"name":"Моя книга"}).status_code==201
     assert client.post("/api/auth/logout").status_code==204
@@ -179,3 +180,27 @@ def test_worker_private_message_and_callback(client):
         "message":{"chat":chat,"message_id":1},"data":callback}})
     assert finish(client,data).status_code==200
     assert bot.answers[-1]==("own","Подтверждено")
+
+
+
+def test_delete_telegram_account_and_register_again(client):
+    req=start(client);complete_bot(client,req)
+    username=finish(client,req).json()["user"]["username"]
+    assert client.get("/api/auth/me").json()["user"]["require_login_for_offers"]
+    assert client.post("/api/products",json={"name":"Тестовый товар"}).status_code==201
+    # Подтверждённый старый запрос в другом браузере тоже должен быть отозван.
+    foreign=TestClient(client.app,headers=HEADERS)
+    outstanding=start(foreign);complete_bot(foreign,outstanding)
+    assert client.request("DELETE","/api/auth/account",json={"username":username}).status_code==204
+    assert client.get("/api/auth/me").json()["user"] is None
+    assert finish(foreign,outstanding).status_code==404
+    with Session(client.app.state.engine) as session:
+        assert session.get(TelegramIdentity,SENDER["id"]) is None
+        assert session.get(TelegramChallenge,outstanding["id"]) is None
+        assert session.scalar(select(User).where(User.username==username)) is None
+    req=start(client);complete_bot(client,req)
+    result=finish(client,req)
+    assert result.status_code==200,result.text
+    assert result.json()["user"]["username"]==username
+    assert client.get("/api/auth/me").json()["telegram_linked"]
+    assert client.get("/api/products").json()==[]

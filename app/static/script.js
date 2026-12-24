@@ -717,7 +717,7 @@ function authForm(register) {
   const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
   repeat.input.autocomplete="new-password";
   const nodes=[username.wrapper,...(register?[name.wrapper]:[]),pass.wrapper,...(register?[repeat.wrapper]:[])];
-  if(telegramEnabled && !setupRequired)nodes.push(button("Вместо этого — через Telegram",()=>{dialog.close();return startTelegram("login");},"outline"));
+  if(telegramEnabled && !setupRequired)nodes.push(button("Вместо этого — через Telegram",()=>{dialog.close();return startTelegram("login");},"telegram-button"));
   beginForm(register?"Создать аккаунт":"Вход",nodes,async()=>{
     if(register && pass.input.value!==repeat.input.value)throw new Error("Пароли не совпадают");
     await api("/auth/"+(register?"register":"login"),"POST",{username:username.input.value,password:pass.input.value,...(register?{display_name:name.input.value}:{})});
@@ -755,7 +755,7 @@ async function startTelegram(mode){
     const explanation=el("p","","Открой бота, нажми «Start» или «Запустить», сравни код и подтверди запрос в Telegram. Затем вернись сюда.");
     const linkHint=el("p","upload-help","Уже есть аккаунт? Сначала войди по паролю и привяжи Telegram в настройках, чтобы сохранить свой вишлист.");
     linkHint.hidden=mode==="link";
-    const link=el("a","button telegram-link","Открыть Telegram");
+    const link=el("a","button telegram-button telegram-link","Открыть Telegram");
     link.href=req.bot_url;link.target="_blank";link.rel="noopener noreferrer";
     const identity=el("div","telegram-identity");
     identity.hidden=true;
@@ -767,7 +767,7 @@ async function startTelegram(mode){
         flow.finished=true;clearTimeout(flow.timer);
         location.reload();
       }catch(error){progress.textContent=error.message;finish.disabled=false;}
-    },"red");
+    },"telegram-button");
     finish.hidden=true;
     progress.textContent="Ожидаем подтверждение…";
     $("panel-content").replaceChildren(explanation,linkHint,code,link,progress,identity,finish);
@@ -815,13 +815,33 @@ function settingsForm() {
   if(telegramEnabled || telegramLinked){
     const block=el("section","telegram-settings");
     block.append(el("h3","","Telegram"),el("p","upload-help",telegramLinked?"Telegram привязан. Теперь можно входить через бота.":"Привяжи Telegram к этому аккаунту, чтобы сохранить свой вишлист и входить без пароля."));
-    if(telegramEnabled&&!telegramLinked)block.append(button("Привязать Telegram",()=>{dialog.close();return startTelegram("link");},"outline"));
+    if(telegramEnabled&&!telegramLinked)block.append(button("Привязать Telegram",()=>{dialog.close();return startTelegram("link");},"telegram-button"));
     if(!hasPassword)block.append(button("Установить пароль",firstPasswordForm,"outline"));
     nodes.push(block);
   }
-  beginForm("Настройки доступа",nodes,async()=>{
+  const danger=el("section","account-danger");
+  danger.append(el("h3","","Удаление аккаунта"),el("p","upload-help","Все желания, архив и данные аккаунта будут удалены без возможности восстановления."),
+                button("Удалить аккаунт",deleteAccountForm,"outline danger"));
+  nodes.push(danger);
+  beginForm("Настройки",nodes,async()=>{
     user=await api("/settings","PUT",{require_login_for_offers:check.checked});
   });
+}
+function deleteAccountForm(){
+  dialog.close();
+  const confirmation=field({label:"Для подтверждения введи логин "+user.username+" (без @)",
+                            required:true,maxLength:32,placeholder:user.username});
+  confirmation.input.autocomplete="off";
+  confirmation.input.spellcheck=false;
+  beginForm("Удалить аккаунт?",[
+    el("p","account-delete-warning","Это действие нельзя отменить. Будут удалены твой вишлист, предложения, цены, изображения, архив, журнал действий и резервы. Все сеансы завершатся, а Telegram будет отвязан."),
+    el("p","upload-help","При необходимости сначала сохрани резервную копию через «Экспорт и импорт». После удаления можно зарегистрироваться заново."),
+    confirmation.wrapper
+  ],async()=>{
+    if(confirmation.input.value!==user.username)throw new Error("Введи свой логин точно, без @");
+    await api("/auth/account","DELETE",{username:confirmation.input.value});
+    location.replace("/");
+  },null,"Удалить аккаунт");
 }
 function metric(label,value) {const item=el("div","stat-metric");item.append(el("span","",label),el("strong","",String(value)));return item;}
 function barGroup(title, entries) {

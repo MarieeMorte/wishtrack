@@ -10,28 +10,28 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
 from .images import decode_image
-from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, utc_now
+from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
-    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput,
+    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput,
 )
 
 from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
                    create_user, legacy_ids, resolve_owner, product_owner, access_product,
                    output_product, is_owner, is_archived, record_activity, user_output,
-                   hash_password, verify_password, SAFE_METHODS)
+                   hash_password, verify_password, SAFE_METHODS, clear_session_cookie)
 from .backup import owned_products, export_list, import_list, BackupFile, MAX_BACKUP
 from .telegram_auth import (TelegramStartInput, TelegramRequestInput, SetPasswordInput,
                             bot_username, account_telegram, NO_PASSWORD, begin_challenge,
-                            challenge_status, cancel_challenge, finish_challenge)
+                            challenge_status, cancel_challenge, finish_challenge, clear_browser_cookie)
 
 STATIC = Path(__file__).parent / "static"
 PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2}
@@ -96,7 +96,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.1.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.2.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
@@ -177,6 +177,35 @@ def create_app(database_url=None):
             raise HTTPException(409,"Пароль уже установлен; изменение существующего пароля пока не поддерживается")
         user.password_hash=hash_password(data.password)
         session.commit()
+
+    @app.delete("/api/auth/account", status_code=204)
+    def delete_account(data: DeleteAccountInput, request: Request, response: Response,
+                       session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        user = session.scalar(select(User).where(User.id == viewer.id).with_for_update())
+        if user is None:
+            raise HTTPException(401, "Войдите в аккаунт")
+        if data.username != user.username:
+            raise HTTPException(400, "Для подтверждения введи свой логин без @")
+
+        # Удаляем желания ДО владельца: каскад от users удалил бы лишь product_owners,
+        # оставив бесхозные products. Дочерние данные товаров удаляются по FK CASCADE.
+        identity = account_telegram(session, user)
+        if identity:
+            session.execute(delete(TelegramChallenge).where(
+                TelegramChallenge.telegram_id == identity.telegram_id))
+        session.execute(delete(Product).where(Product.id.in_(
+            select(ProductOwner.product_id).where(ProductOwner.user_id == user.id))))
+        # Действия в чужих вишлистах остаются в их истории, но без логина удалённого аккаунта.
+        session.execute(update(Activity).where(Activity.actor == "@" + user.username)
+                        .where(Activity.owner_id != user.id).values(actor="Удалённый пользователь"))
+        # Удаление пользователя каскадно отзывает все сессии, резервы, Telegram-связь
+        # и запросы привязки, удаляет его настройки и личный журнал.
+        session.delete(user)
+        session.flush()
+        session.commit()
+        clear_session_cookie(response)
+        clear_browser_cookie(response)
 
     @app.get("/api/profile/{username}", response_model=UserOutput)
     def profile(username: str, request: Request, session: Session = Depends(get_session)):

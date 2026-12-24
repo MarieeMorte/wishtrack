@@ -82,6 +82,10 @@ def end_session(request, response, session):
     if token and len(token) <= 128:
         session.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(token)))
         session.commit()
+    clear_session_cookie(response)
+
+
+def clear_session_cookie(response):
     response.delete_cookie(COOKIE, path="/", httponly=True, samesite="lax",
                            secure=os.getenv("COOKIE_SECURE", "0") == "1")
 
