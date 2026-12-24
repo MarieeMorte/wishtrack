@@ -872,6 +872,36 @@ function filtersQuery(){
   return query;
 }
 let loadId = 0;
+function syncSubscriptionButtons(){
+  const show=!!profile?.username&&(!user||profile.username!==user.username);
+  const subscribed=!!profile?.subscription_id;
+  for(const name of ["subscribe-list","subscribe-detail"]){
+    const control=$(name);
+    control.hidden=!show||(name==="subscribe-list"?!!detailId:!detailId);
+    control.textContent=subscribed?"Отписаться":"＋ Подписаться";
+    control.className="button subscription-toggle "+(name==="subscribe-detail"?"detail-subscribe ":"")+
+      (subscribed?(name==="subscribe-detail"?"outline":"nav-button"):"gold");
+    control.setAttribute("aria-label",subscribed?"Отписаться от вишлиста":"Подписаться на вишлист");
+    control.title=subscribed?"Убрать вишлист из подписок":"Сохранить вишлист в своих подписках";
+  }
+}
+async function toggleSubscription(event){
+  const control=event.currentTarget;
+  if(!user){authForm(false);return;}
+  if(!profile||profile.username===user.username||control.disabled)return;
+  const target=profile.username, previous=profile.subscription_id;
+  control.disabled=true;
+  try{
+    let next=null;
+    if(previous)await api("/subscriptions/"+previous,"DELETE");
+    else next=(await api("/profile/"+encodeURIComponent(target)+"/subscribe","POST")).id;
+    if(profile?.username===target){profile.subscription_id=next;syncSubscriptionButtons();}
+    notify();
+  }catch(error){
+    if(error.status===404||error.status===401)await load();
+    notify(error.message);
+  }finally{control.disabled=false;}
+}
 async function load() {
   if (!ready) return;
   const id = ++loadId;
@@ -879,20 +909,24 @@ async function load() {
   try {
     if(detailId){
       const product=await api("/products/"+detailId);
+      const currentProfile=product.can_manage?user:await api("/profile/"+encodeURIComponent(product.owner_username));
       if(id!==loadId)return;
+      profile=currentProfile;syncSubscriptionButtons();
       document.title=product.name+" — WishTrack";
       $("back-to-list").href="/u/"+encodeURIComponent(product.owner_username);
       render([product]);
     } else {
-      const [products,summary]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery())]);
+      const [products,summary,currentProfile]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery()),
+        profileUsername?api("/profile/"+encodeURIComponent(profileUsername)):Promise.resolve(user)]);
       if(id!==loadId)return;
+      profile=currentProfile;syncSubscriptionButtons();
       renderSummary(summary);render(products);
     }
   } catch (error) {
     if (id !== loadId) return;
-    if(detailId){render([]);notify(error.message);}
+    if(detailId){profile=null;syncSubscriptionButtons();render([]);notify(error.message);}
     else{
-      if(error.status===401||error.status===404){root.replaceChildren();$("hero").hidden=true;$("list-controls").hidden=true;$("owner-tools").hidden=true;}
+      if(error.status===401||error.status===404){profile=null;syncSubscriptionButtons();root.replaceChildren();$("hero").hidden=true;$("list-controls").hidden=true;$("owner-tools").hidden=true;}
       notify(error.message);
     }
   }
@@ -1141,6 +1175,31 @@ function backupPanel(){
   },"red");
   showPanel("Экспорт и импорт",[el("p","","Резервная копия включает желания, изображения, предложения, ручной порядок, архив и историю цен. Аккаунты, комментарии, резервы подарков и журнал действий не экспортируются."),button("Скачать JSON",downloadBackup,"violet"),el("hr"),el("p","","Импорт добавляет товары из файла к текущему вишлисту. Уже существующие товары не удаляются; повторный импорт может создать дубликаты."),input,upload,result]);
 }
+async function subscriptionsPanel(){
+  const rows=await api("/subscriptions"),list=el("div","activity-list");
+  const error=el("p","form-error");error.hidden=true;error.setAttribute("role","alert");
+  for(const entry of rows){
+    const item=el("article","activity-item subscription-item"),info=el("div","subscription-info");
+    if(entry.available){
+      const link=el("a","reserved-link",entry.display_name);
+      link.href="/u/"+encodeURIComponent(entry.username);
+      info.append(link,el("p","activity-detail","@"+entry.username));
+    }else{
+      info.append(el("strong","","Вишлист недоступен"),el("p","upload-help","Доступ закрыт. Подписка от "+dateTime(entry.created_at)+"."));
+    }
+    const remove=button("Отписаться",async()=>{
+      error.hidden=true;
+      try{
+        await api("/subscriptions/"+entry.id,"DELETE");
+        if(profile?.subscription_id===entry.id){profile.subscription_id=null;syncSubscriptionButtons();}
+        await subscriptionsPanel();
+      }catch(e){error.textContent=e.message;error.hidden=false;}
+    },"outline");
+    item.append(info,remove);list.append(item);
+  }
+  if(!rows.length)list.append(el("p","","Пока нет подписок."),el("p","upload-help","Открой вишлист друга по ссылке и нажми «Подписаться», чтобы сохранить его здесь."));
+  showPanel("Мои подписки",[error,list]);
+}
 async function reservationsPanel(){
   const rows=await api("/reservations"),list=el("div","activity-list");
   for(const entry of rows){
@@ -1175,7 +1234,9 @@ function wireAccount(){
   $("tg-welcome").hidden=!!user||!telegramEnabled||setupRequired;
   if(telegramEnabled&&!setupRequired)$("welcome-login").className="button nav-button";
   for(const id of ["tg-nav","tg-welcome"])$(id).addEventListener("click",()=>startTelegram("login"));
-  $("logout-btn").hidden=!user;$("my-list-link").hidden=!user;$("reservations-btn").hidden=!user;
+  $("logout-btn").hidden=!user;$("my-list-link").hidden=!user;$("reservations-btn").hidden=!user;$("subscriptions-btn").hidden=!user;
+  $("subscriptions-btn").addEventListener("click",async()=>{try{await subscriptionsPanel();}catch(error){showPanel("Мои подписки",[el("p","form-error",error.message)]);}});
+  for(const id of ["subscribe-list","subscribe-detail"])$(id).addEventListener("click",toggleSubscription);
   $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(error.message);}});
   $("account-name").textContent=user?"@"+user.username:"";
   for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
@@ -1199,7 +1260,7 @@ async function initialize(){
       activeSort=ownsList?"price_asc":"manual";
       try{const saved=localStorage.getItem("wishtrack-sort:"+profile.username);if(["manual","price_asc","price_desc","newest","priority"].includes(saved))activeSort=saved;}catch(e){}
       $("sort").value=activeSort;
-      privacyUi();
+      privacyUi();syncSubscriptionButtons();
       $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
       $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
       document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;

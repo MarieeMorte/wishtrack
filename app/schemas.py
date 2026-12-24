@@ -178,6 +178,19 @@ class UserOutput(BaseModel):
     visibility: Visibility = "public"
 
 
+class ProfileOutput(UserOutput):
+    # Только состояние подписки текущего посетителя, не данные прочих подписчиков.
+    subscription_id: int | None = None
+
+
+class SubscriptionOutput(BaseModel):
+    id: int
+    available: bool
+    username: str | None = None
+    display_name: str | None = None
+    created_at: datetime
+
+
 class CommentInput(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
 

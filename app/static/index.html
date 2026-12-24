@@ -14,6 +14,7 @@
     <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
     <nav id="account-nav" class="account-nav" aria-label="Аккаунт" hidden>
       <a id="my-list-link" class="nav-link" href="/" hidden>Мой вишлист</a>
+      <button id="subscriptions-btn" class="button nav-button" type="button" hidden>Мои подписки</button>
       <button id="reservations-btn" class="button nav-button" type="button" hidden>Мои резервы</button>
       <span id="account-name"></span>
       <button id="tg-nav" class="button telegram-button" type="button" hidden>Telegram</button>
@@ -56,6 +57,7 @@
           <small id="priced-caption">По лучшим указанным ценам</small>
         </div>
         <button id="add-product" class="button gold">＋ Добавить товар</button>
+        <button id="subscribe-list" class="button gold subscription-toggle" type="button" hidden>＋ Подписаться</button>
       </div>
     </section>
     <nav class="owner-tools" id="owner-tools" hidden aria-label="Управление вишлистом">
@@ -88,7 +90,7 @@
           </div>
         </details>
       </div>
-      <div class="shared-header" id="shared-header" hidden><a class="button outline" id="back-to-list" href="/">← Ко всем желаниям</a><h2>Желание</h2></div>
+      <div class="shared-header" id="shared-header" hidden><a class="button outline" id="back-to-list" href="/">← Ко всем желаниям</a><h2>Желание</h2><button id="subscribe-detail" class="button gold subscription-toggle detail-subscribe" type="button" hidden>＋ Подписаться</button></div>
       <div id="notice" role="alert" hidden></div>
       <div id="products" aria-live="polite"></div>
     </section>

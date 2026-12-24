@@ -712,7 +712,7 @@ def test_existing_database_without_new_tables_starts_without_data_loss(tmp_path)
         pid=product(old,"Старое желание")
         offer(old,pid,"https://ozon.ru/old",123)
     engine=make_engine(database)
-    for name in ("product_copies","product_comments","product_order","user_list_settings"):
+    for name in ("wishlist_subscriptions","product_copies","product_comments","product_order","user_list_settings"):
         Base.metadata.tables[name].drop(engine)
     engine.dispose()
     with TestClient(create_app(database),headers=HEADERS) as updated:
@@ -811,3 +811,79 @@ def test_copy_without_offers_and_source_account_deletion(client):
     assert other.get(f"/api/products/{result['id']}").status_code==200
     assert other.get("/api/auth/me").json()["setup_required"] is False
     assert len(other.get("/api/products").json())==1
+
+
+def test_subscription_creation_privacy_and_removal(client):
+    pid=product(client,"Желание")
+    follower=visitor(client,"follower")
+    third=visitor(client,"third")
+    guest=TestClient(client.app,headers=HEADERS)
+    path="/api/profile/dasha/subscribe"
+    assert guest.get("/api/subscriptions").status_code==401
+    assert guest.post(path).status_code==401
+    assert client.post(path).status_code==409
+    assert follower.get("/api/subscriptions").json()==[]
+    assert follower.get("/api/profile/dasha").json()["subscription_id"] is None
+    response=follower.post(path)
+    assert response.status_code==201,response.text
+    sub=response.json();sid=sub["id"]
+    assert sub["available"] and sub["username"]=="dasha" and sub["display_name"]=="Дарья"
+    assert follower.post(path).status_code==200
+    assert follower.post(path).json()["id"]==sid
+    assert follower.get("/api/subscriptions").json()==[sub]
+    assert follower.get("/api/profile/dasha").json()["subscription_id"]==sid
+    assert client.get("/api/profile/dasha").json()["subscription_id"] is None
+    assert guest.get("/api/profile/dasha").json()["subscription_id"] is None
+    assert third.get("/api/profile/dasha").json()["subscription_id"] is None
+    assert client.get("/api/subscriptions").json()==[]
+    assert third.get("/api/subscriptions").json()==[]
+    assert guest.delete(f"/api/subscriptions/{sid}").status_code==401
+    assert third.delete(f"/api/subscriptions/{sid}").status_code==404
+    assert client.delete(f"/api/subscriptions/{sid}").status_code==404
+
+    # Подписка не предоставляет дополнительных прав просмотра.
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).status_code==200
+    assert follower.get(f"/api/products/{pid}").status_code==404
+    assert follower.get("/api/profile/dasha").status_code==404
+    assert follower.post(path).status_code==404
+    assert third.post(path).status_code==404
+    hidden=follower.get("/api/subscriptions").json()
+    assert len(hidden)==1 and hidden[0]["id"]==sid and not hidden[0]["available"]
+    assert hidden[0]["username"] is None and hidden[0]["display_name"] is None
+    # Новый логин не раскрывается подписчику закрытого списка.
+    assert client.put("/api/auth/profile",json={"username":"new_dasha","display_name":"Новое имя"}).status_code==200
+    assert follower.get("/api/subscriptions").json()==hidden
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"authenticated"}).status_code==200
+    assert guest.get("/api/profile/new_dasha").status_code==401
+    visible=follower.get("/api/subscriptions").json()[0]
+    assert visible["id"]==sid and visible["available"]
+    assert visible["username"]=="new_dasha" and visible["display_name"]=="Новое имя"
+    assert follower.get("/api/profile/new_dasha").json()["subscription_id"]==sid
+    assert follower.get(f"/api/products/{pid}").status_code==200
+    # Можно отписаться даже тогда, когда ссылка уже не открывается.
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"private"}).status_code==200
+    assert follower.delete(f"/api/subscriptions/{sid}").status_code==204
+    assert follower.delete(f"/api/subscriptions/{sid}").status_code==404
+    assert follower.get("/api/subscriptions").json()==[]
+    assert client.put("/api/settings",json={"require_login_for_offers":True,"visibility":"public"}).status_code==200
+    assert follower.get("/api/profile/new_dasha").json()["subscription_id"] is None
+    new=follower.post("/api/profile/new_dasha/subscribe")
+    assert new.status_code==201 and new.json()["id"]!=sid
+
+
+def test_subscription_cascade_account_deletion(client):
+    follower=visitor(client,"follower")
+    other=visitor(client,"other")
+    assert follower.post("/api/profile/dasha/subscribe").status_code==201
+    assert client.post("/api/profile/other/subscribe").status_code==201
+    assert follower.post("/api/profile/other/subscribe").status_code==201
+    assert len(follower.get("/api/subscriptions").json())==2
+    assert client.request("DELETE","/api/auth/account",json={"username":"dasha"}).status_code==204
+    remaining=follower.get("/api/subscriptions").json()
+    assert len(remaining)==1 and remaining[0]["username"]=="other"
+    assert follower.request("DELETE","/api/auth/account",json={"username":"follower"}).status_code==204
+    from app.models import WishlistSubscription
+    from sqlalchemy import select
+    with Session(other.app.state.engine) as session:
+        assert not session.scalars(select(WishlistSubscription)).all()
+    assert other.get("/api/subscriptions").json()==[]

@@ -17,11 +17,11 @@ from sqlalchemy.orm import Session
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
 from .images import decode_image
-from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, ProductCopy, utc_now
+from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, ProductCopy, WishlistSubscription, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
-    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput,
+    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, ProfileOutput, SubscriptionOutput,
 )
 
 from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
@@ -96,7 +96,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.4.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.5.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
@@ -233,9 +233,71 @@ def create_app(database_url=None):
         return user_output(user)
 
 
-    @app.get("/api/profile/{username}", response_model=UserOutput)
+    def find_subscription(session, follower_id, owner_id):
+        return session.scalar(select(WishlistSubscription).where(
+            WishlistSubscription.follower_id == follower_id, WishlistSubscription.owner_id == owner_id))
+
+    def subscription_output(subscription, owner, viewer):
+        available = can_view_wishlist(owner, viewer)
+        # Не раскрываем даже изменённый логин/имя закрывшего вишлист пользователя.
+        # Оставляем собственную отметку подписки, чтобы её можно было удалить.
+        return SubscriptionOutput(id=subscription.id, available=available,
+            username=owner.username if available else None,
+            display_name=owner.display_name if available else None,
+            created_at=aware(subscription.created_at))
+
+    @app.get("/api/profile/{username}", response_model=ProfileOutput)
     def profile(username: str, request: Request, session: Session = Depends(get_session)):
-        return user_output(resolve_owner(session, current_user(request, session), username))
+        viewer = current_user(request, session)
+        owner = resolve_owner(session, viewer, username)
+        subscription = find_subscription(session, viewer.id, owner.id) if viewer and not is_owner(owner, viewer) else None
+        return ProfileOutput(**user_output(owner).model_dump(),
+                             subscription_id=subscription.id if subscription else None)
+
+    @app.get("/api/subscriptions", response_model=list[SubscriptionOutput])
+    def subscriptions(request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        rows = session.execute(select(WishlistSubscription, User).join(User, User.id == WishlistSubscription.owner_id)
+                    .where(WishlistSubscription.follower_id == viewer.id)
+                    .order_by(WishlistSubscription.created_at.desc(), WishlistSubscription.id.desc()))
+        return [subscription_output(subscription, owner, viewer) for subscription, owner in rows]
+
+    @app.post("/api/profile/{username}/subscribe", response_model=SubscriptionOutput, status_code=201)
+    def subscribe(username: str, request: Request, response: Response, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        owner = resolve_owner(session, viewer, username)
+        if is_owner(owner, viewer):
+            raise HTTPException(409, "Нельзя подписаться на собственный вишлист")
+        follower_id, owner_id = viewer.id, owner.id
+        existing = find_subscription(session, follower_id, owner_id)
+        if existing:
+            response.status_code = 200
+            return subscription_output(existing, owner, viewer)
+        subscription = WishlistSubscription(follower_id=follower_id, owner_id=owner_id)
+        session.add(subscription)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            # Уникальный ключ защищает от дубликатов, в том числе при двух одновременных запросах.
+            existing = find_subscription(session, follower_id, owner_id)
+            if existing:
+                owner = session.get(User, owner_id)
+                viewer = session.get(User, follower_id)
+                if owner and viewer and can_view_wishlist(owner, viewer):
+                    response.status_code = 200
+                    return subscription_output(existing, owner, viewer)
+            raise HTTPException(409, "Не удалось подписаться. Обнови страницу и попробуй снова.") from None
+        return subscription_output(subscription, owner, viewer)
+
+    @app.delete("/api/subscriptions/{subscription_id}", status_code=204)
+    def unsubscribe(subscription_id: int, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        result = session.execute(delete(WishlistSubscription).where(
+            WishlistSubscription.id == subscription_id, WishlistSubscription.follower_id == viewer.id))
+        if not result.rowcount:
+            raise HTTPException(404, "Подписка не найдена")
+        session.commit()
 
     @app.put("/api/settings", response_model=UserOutput)
     def settings(data: SettingsInput, request: Request, session: Session = Depends(get_session)):

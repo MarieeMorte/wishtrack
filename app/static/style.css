@@ -390,3 +390,13 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 /* Копирование доступного чужого желания. */
 .product-controls .copied-link{display:inline-flex;align-items:center;text-decoration:none;line-height:1.3}
 .product-controls .copy-action{font-weight:750}
+
+/* Личные подписки на вишлисты. */
+.detail-subscribe{margin-left:auto}
+.subscription-item{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.subscription-info{min-width:0;flex:1}
+.subscription-info .reserved-link{font-size:15px;text-decoration:none}
+.subscription-info .reserved-link:hover{text-decoration:underline}
+.subscription-item .button{flex-shrink:0;margin:0}
+.subscription-toggle{max-width:100%}
+@media(max-width:570px){.detail-subscribe{margin-left:0}.subscription-item{gap:8px}}

@@ -120,6 +120,19 @@ class UserListSettings(Base):
     visibility: Mapped[str] = mapped_column(String(16), default="public")
 
 
+class WishlistSubscription(Base):
+    """Личные подписки по ID аккаунтов, независимо от смены логина."""
+    __tablename__ = "wishlist_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("follower_id", "owner_id", name="uq_wishlist_subscription"),
+        {"sqlite_autoincrement": True},
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    follower_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class ProductOrder(Base):
     __tablename__ = "product_order"
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
