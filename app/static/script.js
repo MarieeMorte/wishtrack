@@ -1,8 +1,12 @@
 const $ = id => document.getElementById(id);
 const root = $("products");
 const dialog = $("dialog");
+const confirmDialog = $("confirm-dialog");
 const form = $("form");
+const expanded = new Set();
 let saveAction = null;
+let confirmAction = null;
+let previewURL = null;
 const money = value => new Intl.NumberFormat("ru-RU", {
   style: "currency", currency: "RUB", maximumFractionDigits: 2,
 }).format(Number(value));
@@ -14,7 +18,12 @@ function el(tag, className = "", text = "") {
   return node;
 }
 
-function button(label, handler, className = "ghost") {
+function plural(n, forms) {
+  const mod10 = n % 10, mod100 = n % 100;
+  return forms[mod10 === 1 && mod100 !== 11 ? 0 : mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14) ? 1 : 2];
+}
+
+function button(label, handler, className = "outline") {
   const node = el("button", "button " + className, label);
   node.type = "button";
   node.addEventListener("click", async () => {
@@ -44,89 +53,249 @@ async function api(path, method = "GET", data) {
   return response.status === 204 ? null : response.json();
 }
 
-function notify(message = "") {
-  $("notice").textContent = message;
-  $("notice").hidden = !message;
+function setError(id, message = "") {
+  $(id).textContent = message;
+  $(id).hidden = !message;
 }
-function formError(message = "") {
-  $("form-error").textContent = message;
-  $("form-error").hidden = !message;
+function notify(message = "") { setError("notice", message); }
+function formError(message = "") { setError("form-error", message); }
+
+function field({label, name, value, type, multiline, required, maxLength, placeholder, step, min}) {
+  const wrapper = el("label", "", label);
+  const input = document.createElement(multiline ? "textarea" : "input");
+  if (name) input.name = name;
+  if (!multiline) input.type = type || "text";
+  input.value = value ?? "";
+  input.required = Boolean(required);
+  if (maxLength) input.maxLength = maxLength;
+  if (placeholder) input.placeholder = placeholder;
+  if (step) input.step = step;
+  if (min !== undefined) input.min = min;
+  wrapper.append(input);
+  return {wrapper, input};
 }
-function openForm(title, fields, onSave) {
-  $("dialog-title").textContent = title;
-  $("fields").replaceChildren();
-  formError();
-  for (const field of fields) {
-    const label = el("label", "", field.label);
-    const input = document.createElement(field.multiline ? "textarea" : "input");
-    input.name = field.name;
-    if (!field.multiline) input.type = field.type || "text";
-    input.value = field.value ?? "";
-    input.required = Boolean(field.required);
-    if (field.maxLength) input.maxLength = field.maxLength;
-    if (field.placeholder) input.placeholder = field.placeholder;
-    if (field.step) input.step = field.step;
-    if (field.min !== undefined) input.min = field.min;
-    label.append(input);
-    $("fields").append(label);
+
+function picture(src, alt = "Фотография товара") {
+  const box = el("div", "picture");
+  function placeholder() {
+    box.replaceChildren();
+    const label = el("span", "placeholder-photo", "Нет фото");
+    box.append(label);
   }
+  if (src) {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = alt;
+    img.addEventListener("error", placeholder, {once:true});
+    box.append(img);
+  } else placeholder();
+  return box;
+}
+
+function revokePreview() {
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = null;
+}
+
+function fileData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Не удалось прочитать изображение"));
+    reader.onload = () => {
+      const match = /\.(jpe?g|png|webp)$/i.exec(file.name);
+      const fallback = match ? {jpg:"jpeg", jpeg:"jpeg", png:"png", webp:"webp"}[match[1].toLowerCase()] : "";
+      const mime = ["image/jpeg","image/png","image/webp"].includes(file.type) ? file.type : "image/" + fallback;
+      resolve("data:" + mime + ";base64," + String(reader.result).split(",")[1]);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function imageEditor(product) {
+  const wrapper = el("div");
+  const heading = el("label", "", "Изображение товара");
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
+  input.id = "product-image";
+  input.hidden = true;
+  heading.htmlFor = input.id;
+  const area = el("div", "upload-area");
+  const preview = el("div");
+  const controls = el("div", "upload-controls");
+  const help = el("p", "upload-help", "JPG, PNG, WebP · до 5 МБ");
+  let selected = null, remove = false;
+  const fileLabel = el("span","file-name");
+  const chooseButton = button("Выбрать фото", () => input.click(), "outline");
+  function refresh(src) {
+    preview.replaceChildren(picture(src, "Предпросмотр изображения"));
+    clearButton.hidden = !src;
+    fileLabel.textContent = selected ? selected.name : src ? "Фото загружено" : "Файл не выбран";
+  }
+  const clearButton = button("Убрать фото", () => {
+    selected = null;
+    remove = true;
+    input.value = "";
+    revokePreview();
+    refresh(null);
+  }, "quiet danger");
+  input.addEventListener("change", () => {
+    formError();
+    const file = input.files[0];
+    if (!file) return;
+    if (!/\.(jpe?g|png|webp)$/i.test(file.name) && !["image/jpeg","image/png","image/webp"].includes(file.type)) {
+      input.value = "";
+      formError("Выберите изображение JPG, PNG или WebP");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      input.value = "";
+      formError("Размер изображения не должен превышать 5 МБ");
+      return;
+    }
+    selected = file;
+    remove = false;
+    revokePreview();
+    previewURL = URL.createObjectURL(file);
+    refresh(previewURL);
+  });
+  controls.append(input, chooseButton, fileLabel, help, clearButton);
+  area.append(preview, controls);
+  wrapper.append(heading, area);
+  refresh(product?.image_url || null);
+  return {
+    node: wrapper,
+    async value() {
+      if (selected) return await fileData(selected);
+      if (remove) return null;
+      return undefined;
+    }
+  };
+}
+
+function offerEditor() {
+  const wrapper = el("section", "offer-editor");
+  const head = el("div", "offer-editor-head");
+  const rows = el("div");
+  rows.style.display = "grid";
+  rows.style.gap = "8px";
+  function addRow() {
+    if (rows.children.length >= 30) return formError("Можно добавить не более 30 предложений за раз");
+    const row = el("div", "offer-editor-row");
+    const url = field({label:"Ссылка на товар",type:"url",placeholder:"https://...",maxLength:2083});
+    const price = field({label:"Цена, ₽",type:"number",min:"0.01",step:"0.01",placeholder:"0,00"});
+    const remove = el("button", "icon-button", "×");
+    remove.type = "button";
+    remove.title = "Убрать предложение";
+    remove.setAttribute("aria-label", "Убрать предложение из формы");
+    remove.addEventListener("click", () => row.remove());
+    row.append(url.wrapper, price.wrapper, remove);
+    rows.append(row);
+  }
+  head.append(el("span","","Предложения"), button("＋ Добавить ссылку", addRow, "outline"));
+  wrapper.append(head, rows);
+  addRow();
+  return {
+    node: wrapper,
+    value() {
+      const result = [];
+      for (const [index,row] of [...rows.children].entries()) {
+        const [url,price] = [...row.querySelectorAll("input")].map(x => x.value.trim());
+        if (!url && !price) continue;
+        if (!url || !price) throw new Error("Заполните ссылку и цену в предложении № " + (index + 1));
+        result.push({url,price});
+      }
+      return result;
+    }
+  };
+}
+
+function beginForm(title, nodes, onSave) {
+  $("dialog-title").textContent = title;
+  $("fields").replaceChildren(...nodes);
+  formError();
   saveAction = onSave;
   dialog.showModal();
   $("fields").querySelector("input,textarea")?.focus();
 }
 
 function productForm(product) {
-  openForm(product ? "Редактировать товар" : "Добавить товар", [
-    {label:"Название", name:"name", value:product?.name, required:true, maxLength:150, placeholder:"Например, беспроводные наушники"},
-    {label:"Описание (необязательно)", name:"description", value:product?.description, multiline:true, maxLength:2000},
-  ], async data => {
-    await api(product ? "/products/" + product.id : "/products", product ? "PUT" : "POST", data);
-  });
+  const name = field({label:"Название",name:"name",value:product?.name,required:true,maxLength:150,placeholder:"Например, беспроводные наушники"});
+  const description = field({label:"Описание (необязательно)",name:"description",value:product?.description,multiline:true,maxLength:2000});
+  const image = imageEditor(product);
+  const offers = product ? null : offerEditor();
+  beginForm(product ? "Редактировать товар" : "Добавить товар",
+    [name.wrapper,description.wrapper,image.node,...(offers ? [offers.node] : [])],
+    async () => {
+      const data = {name:name.input.value,description:description.input.value};
+      if (offers) data.offers = offers.value();
+      const photo = await image.value();
+      if (photo !== undefined) data.image_data = photo;
+      const saved = await api(product ? "/products/" + product.id : "/products", product ? "PUT" : "POST", data);
+      if (!product && saved.offers.length) expanded.add(saved.id);
+    }
+  );
 }
 
 function offerForm(product, offer) {
-  openForm(offer ? "Редактировать предложение" : "Добавить ссылку и цену", [
-    {label:"Ссылка на товар", name:"url", type:"url", value:offer?.url, required:true, placeholder:"https://..."},
-    {label:"Цена, ₽", name:"price", type:"number", value:offer?.price, required:true, step:"0.01", min:"0.01"},
-  ], async data => {
-    await api(offer ? "/offers/" + offer.id : "/products/" + product.id + "/offers", offer ? "PUT" : "POST", data);
-  });
+  const url = field({label:"Ссылка на товар",name:"url",type:"url",value:offer?.url,required:true,maxLength:2083,placeholder:"https://..."});
+  const price = field({label:"Цена, ₽",name:"price",type:"number",value:offer?.price,required:true,step:"0.01",min:"0.01"});
+  beginForm(offer ? "Редактировать предложение" : "Добавить предложение",
+    [url.wrapper,price.wrapper], async () => {
+      await api(offer ? "/offers/" + offer.id : "/products/" + product.id + "/offers", offer ? "PUT" : "POST", {url:url.input.value,price:price.input.value});
+      expanded.add(product.id);
+    }
+  );
 }
 
-function closeDialog() {
-  if (!$("save").disabled) dialog.close();
-}
+function closeDialog() { if (!$("save").disabled) dialog.close(); }
 $("close-dialog").addEventListener("click", closeDialog);
 $("cancel").addEventListener("click", closeDialog);
-dialog.addEventListener("cancel", e => {
-  if ($("save").disabled) e.preventDefault();
-});
+dialog.addEventListener("cancel", e => { if ($("save").disabled) e.preventDefault(); });
+dialog.addEventListener("close", revokePreview);
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (!saveAction || $("save").disabled) return;
-  const data = Object.fromEntries(new FormData(form));
   $("save").disabled = true;
   formError();
   try {
-    await saveAction(data);
+    await saveAction();
     dialog.close();
     await load();
-  } catch (error) {
-    formError(error.message);
-  } finally { $("save").disabled = false; }
+  } catch (error) { formError(error.message); }
+  finally { $("save").disabled = false; }
 });
 
-async function remove(path, message) {
-  if (window.confirm(message)) {
-    await api(path, "DELETE");
-    await load();
-  }
+function askDelete(path, title, message) {
+  $("confirm-title").textContent = title;
+  $("confirm-message").textContent = message;
+  setError("confirm-error");
+  confirmAction = async () => { await api(path,"DELETE"); };
+  confirmDialog.showModal();
+  $("cancel-confirm").focus();
 }
+function closeConfirm() { if (!$("confirm-delete").disabled) confirmDialog.close(); }
+$("close-confirm").addEventListener("click",closeConfirm);
+$("cancel-confirm").addEventListener("click",closeConfirm);
+confirmDialog.addEventListener("cancel", e => { if ($("confirm-delete").disabled) e.preventDefault(); });
+$("confirm-form").addEventListener("submit",async event => {
+  event.preventDefault();
+  if (!confirmAction || $("confirm-delete").disabled) return;
+  $("confirm-delete").disabled = true;
+  setError("confirm-error");
+  try {
+    await confirmAction();
+    confirmDialog.close();
+    await load();
+  } catch(error) { setError("confirm-error",error.message); }
+  finally { $("confirm-delete").disabled = false; }
+});
 
+const shops = {"Ozon":"ozon","Wildberries":"wb","Яндекс Маркет":"ym"};
 function renderOffer(product, offer) {
-  const row = el("div", "offer");
+  const row = el("div", "offer " + (shops[offer.marketplace] || "other"));
   const marketplace = el("div", "market", offer.marketplace);
-  const link = el("a", "", "Открыть товар ↗");
+  const link = el("a", "", "Открыть товар");
   try {
     const url = new URL(offer.url);
     if (["http:", "https:"].includes(url.protocol)) link.href = url.href;
@@ -143,7 +312,7 @@ function renderOffer(product, offer) {
   actions.append(
     button("Актуальна", async () => { await api("/offers/" + offer.id + "/confirm", "POST"); await load(); }),
     button("Изменить", () => offerForm(product, offer)),
-    button("Удалить", () => remove("/offers/" + offer.id, "Удалить это предложение?"), "ghost danger"),
+    button("Удалить", () => askDelete("/offers/" + offer.id, "Удалить предложение?", offer.marketplace + " · " + money(offer.price) + ". Удалить эту ссылку и цену?"), "outline danger"),
   );
   row.append(marketplace, price, date, actions);
   return row;
@@ -152,37 +321,69 @@ function renderOffer(product, offer) {
 function renderProduct(product) {
   const card = el("article", "product");
   const top = el("div", "product-top");
-  const heading = el("div");
-  heading.append(el("h3", "", product.name));
-  if (product.description) heading.append(el("p", "description", product.description));
+  const info = el("div", "product-info");
+  info.append(el("h3", "", product.name));
+  if (product.description) info.append(el("p", "description", product.description));
   const controls = el("div", "product-controls");
   controls.append(
-    button("＋ Предложение", () => offerForm(product), "primary"),
-    button("Изменить", () => productForm(product)),
-    button("Удалить", () => remove("/products/" + product.id, "Удалить товар вместе со всеми предложениями?"), "ghost danger"),
+    button("＋ Предложение", () => offerForm(product), "red"),
+    button("Изменить", () => productForm(product), "quiet"),
+    button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями и фотографией."), "quiet danger"),
   );
-  top.append(heading, controls);
-  card.append(top);
-  const price = el("div", "best-price");
-  price.append(product.min_price === null ? "Цена пока не указана" : money(product.min_price));
-  if (product.min_price !== null) price.append(el("small", "", "  минимальная указанная цена"));
-  card.append(price);
+  info.append(controls);
+  const priceArea = el("div","price-area");
+  const priceBlock = el("div");
+  if (product.min_price !== null) {
+    priceBlock.append(el("span","from-label","Лучшая цена"),el("div","best-price",money(product.min_price)));
+  } else {
+    priceBlock.append(el("div","no-price","Нет цены"));
+  }
+  const toggle = el("button","toggle");
+  toggle.type = "button";
+  toggle.append(el("span","","Предложения (" + product.offers.length + ")"),el("span","chevron"));
+  toggle.setAttribute("aria-controls","offers-" + product.id);
+  priceArea.append(priceBlock,toggle);
+  const staleCount = product.offers.filter(o => o.is_stale).length;
+  if (staleCount) priceArea.append(el("span","stale-summary-chip",staleCount + " " + plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки"));
+  top.append(picture(product.image_url,product.name),info,priceArea);
+  const panel = el("section","offers-panel");
+  panel.id = "offers-" + product.id;
+  panel.setAttribute("aria-label","Предложения: " + product.name);
   const offers = [...product.offers].sort((a,b) => Number(a.price) - Number(b.price));
-  if (!offers.length) card.append(el("p", "no-offers", "Добавьте хотя бы одну ссылку и цену."));
-  for (const offer of offers) card.append(renderOffer(product, offer));
+  if (!offers.length) panel.append(el("p", "no-offers", "Предложений пока нет."));
+  for (const offer of offers) panel.append(renderOffer(product, offer));
+  function updateExpanded() {
+    const open = expanded.has(product.id);
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded",String(open));
+  }
+  toggle.addEventListener("click",() => {
+    if (expanded.has(product.id)) expanded.delete(product.id); else expanded.add(product.id);
+    updateExpanded();
+  });
+  updateExpanded();
+  card.append(top,panel);
   return card;
 }
 
 function render(products) {
   $("product-count").textContent = products.length;
+  $("product-word").textContent = plural(products.length,["товар","товара","товаров"]);
   const allOffers = products.flatMap(p => p.offers);
   $("offer-count").textContent = allOffers.length;
-  $("stale-count").textContent = allOffers.filter(o => o.is_stale).length;
+  $("offer-word").textContent = plural(allOffers.length,["предложение","предложения","предложений"]);
+  const staleCount = allOffers.filter(o => o.is_stale).length;
+  $("stale-count").textContent = staleCount;
+  $("stale-word").textContent = plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки";
+  $("stale-summary").hidden = !staleCount;
+  $("stale-dot").hidden = !staleCount;
+  const ids = new Set(products.map(p=>p.id));
+  for (const id of expanded) if (!ids.has(id)) expanded.delete(id);
   root.replaceChildren();
   if (!products.length) {
     const empty = el("div", "empty");
-    empty.append(el("h3", "", "Пока нет товаров"), el("p", "", "Добавьте первое желание и сохраните предложения магазинов."),
-      button("＋ Добавить товар", () => productForm(), "primary"));
+    empty.append(el("h3", "", "Вишлист пока пуст"),el("p","","Добавь первый товар, ссылки и цены."),
+      button("＋ Добавить товар", () => productForm(), "red"));
     root.append(empty);
   } else {
     for (const product of products) root.append(renderProduct(product));
@@ -197,16 +398,12 @@ async function load() {
     const products = await api("/products?sort=" + encodeURIComponent($("sort").value));
     if (id !== loadId) return;
     render(products);
-    $("connection").textContent = "Сервис доступен";
-    $("connection").classList.add("online");
   } catch (error) {
     if (id !== loadId) return;
     notify(error.message);
-    $("connection").textContent = "Нет подключения";
-    $("connection").classList.remove("online");
   }
 }
 $("add-product").addEventListener("click", () => productForm());
 $("sort").addEventListener("change", load);
-window.addEventListener("focus", () => { if (!dialog.open) load(); });
+window.addEventListener("focus", () => { if (!dialog.open && !confirmDialog.open) load(); });
 load();

@@ -2,12 +2,13 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
 class ProductInput(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     description: str = Field(default="", max_length=2000)
+    image_data: str | None = Field(default=None, max_length=7_000_000)
 
     @field_validator("name")
     @classmethod
@@ -21,6 +22,10 @@ class ProductInput(BaseModel):
 class OfferInput(BaseModel):
     url: HttpUrl
     price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class ProductCreateInput(ProductInput):
+    offers: list[OfferInput] = Field(default_factory=list, max_length=30)
 
 
 def marketplace_for(url: str) -> str:
@@ -60,6 +65,7 @@ class ProductOutput(BaseModel):
     created_at: datetime
     offers: list[OfferOutput]
     min_price: Decimal | None
+    image_url: str | None
 
 
 def offer_output(offer):
@@ -76,4 +82,5 @@ def product_output(product):
         id=product.id, name=product.name, description=product.description,
         created_at=aware(product.created_at), offers=offers,
         min_price=min((o.price for o in offers), default=None),
+        image_url=f"/api/products/{product.id}/image?v={product.image.revision}" if product.image else None,
     )

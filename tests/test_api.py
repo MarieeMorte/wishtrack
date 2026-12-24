@@ -80,3 +80,92 @@ def test_invalid_input_and_delete_cascade(client):
     assert row["marketplace"] == "Другой магазин"
     client.delete(f"/api/products/{item}")
     assert client.delete(f"/api/offers/{row['id']}").status_code == 404
+
+
+def make_image_data(color=(130, 10, 70)):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (80, 60), color).save(buffer, "PNG")
+    return "data:image/png;base64," + b64encode(buffer.getvalue()).decode("ascii")
+
+
+def test_create_product_with_multiple_offers_and_image(client):
+    response = client.post("/api/products", json={
+        "name": "Подарок",
+        "description": "С тремя предложениями",
+        "image_data": make_image_data(),
+        "offers": [
+            {"url": "https://www.ozon.ru/item/1", "price": "1200.00"},
+            {"url": "https://www.wildberries.ru/item/2", "price": "950"},
+            {"url": "https://market.yandex.ru/item/3", "price": "1000"},
+        ],
+    })
+    assert response.status_code == 201
+    item = response.json()
+    assert len(item["offers"]) == 3
+    assert {o["marketplace"] for o in item["offers"]} == {"Ozon", "Wildberries", "Яндекс Маркет"}
+    assert float(item["min_price"]) == 950
+    photo = client.get(item["image_url"])
+    assert photo.status_code == 200 and photo.headers["content-type"] == "image/webp"
+    assert photo.content.startswith(b"RIFF")
+    saved = client.get(f"/api/products/{item['id']}").json()
+    assert saved["image_url"] == item["image_url"]
+
+
+def test_product_image_update_preserve_remove_and_cascade(client):
+    item_id = product(client, "Фото")
+    path = f"/api/products/{item_id}"
+    assert client.get(path + "/image").status_code == 404
+    first = client.put(path, json={"name":"Фото", "image_data":make_image_data()}).json()
+    first_url = first["image_url"]
+    assert client.get(first_url).status_code == 200
+    kept = client.put(path, json={"name":"Новое название"}).json()
+    assert kept["image_url"] == first_url
+    second = client.put(path, json={"name":"Фото", "image_data":make_image_data((20,90,100))}).json()
+    assert second["image_url"] != first_url
+    assert client.get(second["image_url"]).content != b""
+    removed = client.put(path, json={"name":"Фото", "image_data":None}).json()
+    assert removed["image_url"] is None
+    assert client.get(path + "/image").status_code == 404
+    assert client.put(path, json={"name":"Фото", "image_data":make_image_data()}).status_code == 200
+    assert client.delete(path).status_code == 204
+    assert client.get(path + "/image").status_code == 404
+
+
+def test_product_create_is_atomic_on_invalid_offer_or_image(client):
+    assert client.post("/api/products", json={
+        "name":"Некорректный товар",
+        "offers":[{"url":"https://ozon.ru","price":"500"}, {"url":"https://wildberries.ru","price":"0"}],
+    }).status_code == 422
+    assert client.post("/api/products", json={
+        "name":"Неверная картинка",
+        "image_data":"data:image/png;base64,YWJjZA==",
+        "offers":[{"url":"https://ozon.ru","price":"500"}],
+    }).status_code == 422
+    assert client.get("/api/products").json() == []
+
+
+def test_existing_database_gains_image_table_without_losing_products(tmp_path):
+    from sqlalchemy import create_engine, inspect
+    from app.database import Base
+    from app.models import Product, Offer
+
+    url = f"sqlite:///{tmp_path / 'old.sqlite3'}"
+    engine = create_engine(url)
+    Base.metadata.create_all(engine, tables=[Product.__table__, Offer.__table__])
+    with engine.begin() as conn:
+        conn.execute(Product.__table__.insert().values(name="Старый товар", description="", id=37))
+        conn.execute(Offer.__table__.insert().values(product_id=37, marketplace="Ozon",
+                                                     url="https://ozon.ru/item", price=750))
+    assert "product_images" not in inspect(engine).get_table_names()
+    engine.dispose()
+    with TestClient(create_app(url)) as new_client:
+        record = new_client.get("/api/products/37").json()
+        assert record["name"] == "Старый товар"
+        assert record["image_url"] is None
+        assert float(record["min_price"]) == 750
+        assert "product_images" in inspect(new_client.app.state.engine).get_table_names()

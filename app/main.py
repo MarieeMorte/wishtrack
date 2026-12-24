@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from uuid import uuid4
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -9,9 +10,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .database import Base, make_engine
-from .models import Offer, Product, utc_now
+from .models import Offer, Product, ProductImage, utc_now
+from .images import decode_image
 from .schemas import (
-    OfferInput, OfferOutput, ProductInput, ProductOutput,
+    OfferInput, OfferOutput, ProductInput, ProductCreateInput, ProductOutput,
     marketplace_for, offer_output, product_output,
 )
 
@@ -30,6 +32,23 @@ def find_or_404(session, model, item_id):
     return item
 
 
+def new_offer(data: OfferInput):
+    url = str(data.url)
+    return Offer(url=url, marketplace=marketplace_for(url), price=data.price)
+
+
+def set_product_image(product: Product, data: str | None):
+    if data is None:
+        product.image = None
+        return
+    binary = decode_image(data)
+    if product.image is None:
+        product.image = ProductImage(data=binary, revision=uuid4().hex)
+    else:
+        product.image.data = binary
+        product.image.revision = uuid4().hex
+
+
 def create_app(database_url=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -41,7 +60,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="1.1.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/", include_in_schema=False)
@@ -71,8 +90,11 @@ def create_app(database_url=None):
         return priced + unpriced
 
     @app.post("/api/products", response_model=ProductOutput, status_code=201)
-    def create_product(data: ProductInput, session: Session = Depends(get_session)):
-        product = Product(**data.model_dump())
+    def create_product(data: ProductCreateInput, session: Session = Depends(get_session)):
+        product = Product(name=data.name, description=data.description)
+        product.offers = [new_offer(offer) for offer in data.offers]
+        if data.image_data is not None:
+            set_product_image(product, data.image_data)
         session.add(product)
         session.commit()
         session.refresh(product)
@@ -87,9 +109,19 @@ def create_app(database_url=None):
         product = find_or_404(session, Product, product_id)
         product.name = data.name
         product.description = data.description
+        if "image_data" in data.model_fields_set:
+            set_product_image(product, data.image_data)
         session.commit()
         session.refresh(product)
         return product_output(product)
+
+    @app.get("/api/products/{product_id}/image", responses={200: {"content": {"image/webp": {}}}}, response_class=Response)
+    def get_product_image(product_id: int, session: Session = Depends(get_session)):
+        image = find_or_404(session, ProductImage, product_id)
+        return Response(image.data, media_type="image/webp", headers={
+            "Cache-Control": "private, no-cache",
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @app.delete("/api/products/{product_id}", status_code=204)
     def delete_product(product_id: int, session: Session = Depends(get_session)):
