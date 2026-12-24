@@ -4,6 +4,10 @@
 // Проверяем согласованность разметки и скрипта ДО обращения к элементам.
 const REQUIRED_IDS = ["account-nav", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-local", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
 const refreshParameter = "_wt_refresh";
+const recoveryAttempt = new URL(location.href).searchParams.has(refreshParameter);
+const revision = document.querySelector('meta[name="wishtrack-ui"]')?.content
+  || document.currentScript?.src || "unversioned";
+console.info("WishTrack UI:", revision);
 function freshPage(){
   const url=new URL(location.href);
   url.searchParams.set(refreshParameter,String(Date.now()));
@@ -12,7 +16,8 @@ function freshPage(){
 }
 function recoveryNotice(message, replacePage=false){
   let banner=document.getElementById("page-recovery");
-  if(!banner){
+  if(!banner || !banner.querySelector(".recovery-text")){
+    banner?.remove();
     banner=document.createElement("section");
     banner.id="page-recovery";banner.className="shell recovery-notice";
     banner.setAttribute("role","alert");
@@ -26,10 +31,13 @@ function recoveryNotice(message, replacePage=false){
   if(replacePage){document.body.replaceChildren(banner);document.body.style.visibility="visible";}
   else if(!banner.isConnected)document.body.prepend(banner);
 }
-const missing=REQUIRED_IDS.filter(id=>!document.getElementById(id));
+// Постоянные элементы принадлежат конкретному документу. Храним ссылки,
+// а не ищем их снова после каждого асинхронного запроса.
+const shellNodes = new Map(REQUIRED_IDS.map(id=>[id,document.getElementById(id)]));
+const missing=REQUIRED_IDS.filter(id=>!shellNodes.get(id));
 if(missing.length){
   console.warn("WishTrack: несовместимая версия страницы, отсутствуют элементы",missing);
-  if(!new URL(location.href).searchParams.has(refreshParameter)){freshPage();}
+  if(!recoveryAttempt){freshPage();}
   else recoveryNotice("Страница устарела. Обнови её ещё раз после завершения обновления приложения.",true);
   return;
 }
@@ -37,7 +45,7 @@ if(new URL(location.href).searchParams.has(refreshParameter)){
   const url=new URL(location.href);url.searchParams.delete(refreshParameter);
   history.replaceState(history.state,"",url.href);
 }
-const $ = id => document.getElementById(id);
+const $ = id => shellNodes.get(id);
 const root = $("products");
 const dialog = $("dialog");
 const confirmDialog = $("confirm-dialog");
@@ -56,7 +64,37 @@ const profileUsername = profileMatch ? profileMatch[1].toLowerCase() : null;
 const panelDialog = $("panel-dialog");
 let user = null, profile = null, ownsList = false, setupRequired = false, ready = false;
 let initialized = false, checkingSession = false, navigatingAway = false;
+let loadId = 0;
 let telegramEnabled = false, telegramLinked = false, hasPassword = false, telegramFlow = null;
+class PageInactive extends Error {}
+class UserFacingError extends Error {}
+function shellIntact(){
+  return REQUIRED_IDS.every(id=>{
+    const node=shellNodes.get(id);
+    return node.isConnected && document.getElementById(id)===node;
+  });
+}
+function invalidatePage(){
+  navigatingAway=true;ready=false;++loadId;clearTimeout(searchTimer);
+  if(telegramFlow)stopTelegramTimers(telegramFlow);
+  shellObserver.disconnect();
+}
+function ensureActivePage(){
+  if(navigatingAway)return false;
+  if(shellIntact())return true;
+  console.error("WishTrack: DOM изменился после загрузки",revision,
+    REQUIRED_IDS.filter(id=>!shellNodes.get(id).isConnected||document.getElementById(id)!==shellNodes.get(id)));
+  invalidatePage();
+  if(!recoveryAttempt)freshPage();
+  else recoveryNotice("Не удалось восстановить страницу. Обнови её вручную.",true);
+  return false;
+}
+function assertActivePage(){
+  if(!ensureActivePage())throw new PageInactive();
+}
+const shellObserver=new MutationObserver(()=>{ensureActivePage();});
+// Наблюдаем только структуру, а не изменения текста, стилей или hidden.
+shellObserver.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["id"]});
 function ownerQuery(query = new URLSearchParams()) {
   if (profileUsername) query.set("username",profileUsername);
   return query;
@@ -98,6 +136,7 @@ function button(label, handler, className = "outline") {
 }
 
 async function api(path, method = "GET", data) {
+  assertActivePage();
   const options = { method, cache:"no-store", headers: {"X-WishTrack-Request":"1"} };
   if (data !== undefined) {
     options.headers["Content-Type"] = "application/json";
@@ -105,42 +144,52 @@ async function api(path, method = "GET", data) {
   }
   let response;
   try { response = await fetch("/api" + path, options); }
-  catch { throw new Error("Сервер недоступен. Проверьте запуск приложения."); }
+  catch { assertActivePage(); throw new UserFacingError("Сервер недоступен. Проверьте запуск приложения."); }
+  assertActivePage();
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     let detail = body.detail;
     if (Array.isArray(detail)) detail = detail.map(x => x.msg).join("; ");
-    const error = new Error(detail || "Ошибка сервера (" + response.status + ")");
+    assertActivePage();
+    const error = new UserFacingError(detail || "Ошибка сервера (" + response.status + ")");
     error.status = response.status;
     throw error;
   }
-  return response.status === 204 ? null : response.json();
+  const result = response.status === 204 ? null : await response.json();
+  assertActivePage();
+  return result;
 }
 
 function userMessage(error){
-  if(error instanceof TypeError||error instanceof ReferenceError||error instanceof SyntaxError||
-     error instanceof RangeError||error instanceof DOMException){
-    console.error("WishTrack: ошибка интерфейса",error);
-    return "Не удалось выполнить действие. Обнови страницу и попробуй снова.";
+  if(error instanceof PageInactive)return "";
+  // Только предусмотренные приложением ошибки показываем пользователю.
+  // Неизвестные ошибки, даже полученные в другом JS-контексте,
+  // остаются диагностикой в консоли, а не частью интерфейса.
+  const message=error?.message;
+  if(error instanceof UserFacingError && typeof message==="string" &&
+     !/Cannot (?:set|read) properties|(?:Type|Reference|Syntax|Range)Error|Traceback/i.test(message)){
+    return message;
   }
-  return typeof error?.message==="string"&&error.message
-    ? error.message : "Что-то пошло не так. Обнови страницу и попробуй снова.";
+  console.error("WishTrack: ошибка интерфейса",revision,error);
+  return "Не удалось выполнить действие. Обнови страницу и попробуй снова.";
 }
 function setError(id, message = "") {
+  if(!ensureActivePage())return;
   const target=$(id);
   if(!target){if(message)recoveryNotice(message);return;}
   target.textContent=message;target.hidden=!message;
 }
 function notify(message = "") {
-  if(message&&$("workspace")?.hidden){recoveryNotice(message);return;}
+  if(!ensureActivePage())return;
+  if(message&&$("workspace").hidden){recoveryNotice(message);return;}
   setError("notice",message);
 }
 function formError(message = "") { setError("form-error", message); }
 window.addEventListener("error",event=>{
-  if(event.error)recoveryNotice(userMessage(event.error));
+  if(event.error&&ensureActivePage())recoveryNotice(userMessage(event.error));
 });
 window.addEventListener("unhandledrejection",event=>{
-  recoveryNotice(userMessage(event.reason));
+  if(ensureActivePage())recoveryNotice(userMessage(event.reason));
 });
 
 function field({label, name, value, type, multiline, required, maxLength, placeholder, step, min}) {
@@ -323,7 +372,7 @@ function offerEditor() {
       for (const [index,row] of [...rows.children].entries()) {
         const [url,price] = [...row.querySelectorAll("input")].map(x => x.value.trim());
         if (!url && !price) continue;
-        if (!url || !price) throw new Error("Заполните ссылку и цену в предложении № " + (index + 1));
+        if (!url || !price) throw new UserFacingError("Заполните ссылку и цену в предложении № " + (index + 1));
         result.push({url,price});
       }
       return result;
@@ -332,6 +381,7 @@ function offerEditor() {
 }
 
 function beginForm(title, nodes, onSave, onPasteImage = null, saveLabel = "Сохранить", authStyle = false) {
+  if(!ensureActivePage())return;
   dialog.classList.toggle("auth-dialog", authStyle);
   $("dialog-title").textContent = title;
   $("save").textContent = saveLabel;
@@ -966,7 +1016,6 @@ function filtersQuery(){
   $("filter-count").textContent=count;
   return query;
 }
-let loadId = 0;
 function syncSubscriptionButtons(){
   const show=!!profile?.username&&(!user||profile.username!==user.username);
   const subscribed=!!profile?.subscription_id;
@@ -998,14 +1047,14 @@ async function toggleSubscription(event){
   }finally{control.disabled=false;}
 }
 async function load() {
-  if (!ready) return;
+  if (!ready || !ensureActivePage()) return;
   const id = ++loadId;
   notify();
   try {
     if(detailId){
       const product=await api("/products/"+detailId);
       const currentProfile=product.can_manage?user:await api("/profile/"+encodeURIComponent(product.owner_username));
-      if(id!==loadId)return;
+      if(id!==loadId||!ensureActivePage())return;
       profile=currentProfile;syncSubscriptionButtons();
       document.title=product.name+" — WishTrack";
       $("back-to-list").href="/u/"+encodeURIComponent(product.owner_username);
@@ -1013,12 +1062,12 @@ async function load() {
     } else {
       const [products,summary,currentProfile]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery()),
         profileUsername?api("/profile/"+encodeURIComponent(profileUsername)):Promise.resolve(user)]);
-      if(id!==loadId)return;
+      if(id!==loadId||!ensureActivePage())return;
       profile=currentProfile;syncSubscriptionButtons();renderProfile();
       renderSummary(summary);render(products);
     }
   } catch (error) {
-    if (id !== loadId) return;
+    if (id !== loadId || !ensureActivePage()) return;
     if(error.status===401)void recheckSession({refreshList:false});
     if(detailId){profile=null;syncSubscriptionButtons();render([]);notify(userMessage(error));}
     else{
@@ -1059,12 +1108,13 @@ function authForm(register) {
   const nodes=[username.wrapper,...(register?[name.wrapper]:[]),pass.wrapper,...(register?[repeat.wrapper]:[])];
   if(telegramEnabled && !setupRequired)nodes.push(button("Telegram",()=>{dialog.close();return startTelegram("login");},"telegram-button auth-telegram"));
   beginForm(register?"Создать аккаунт":"Вход",nodes,async()=>{
-    if(register && pass.input.value!==repeat.input.value)throw new Error("Пароли не совпадают");
+    if(register && pass.input.value!==repeat.input.value)throw new UserFacingError("Пароли не совпадают");
     await api("/auth/"+(register?"register":"login"),"POST",{username:username.input.value,password:pass.input.value,...(register?{display_name:name.input.value}:{})});
-    location.reload();
+    reloadCurrentPage();
   },null,register?"Зарегистрироваться":"Войти",true);
 }
 function showPanel(title,nodes,telegramStyle=false) {
+  if(!ensureActivePage())return;
   panelDialog.classList.toggle("telegram-dialog",telegramStyle);
   $("panel-title").textContent=title;
   $("panel-content").replaceChildren(...nodes);
@@ -1091,7 +1141,7 @@ async function startTelegram(mode){
   const progress=el("p","telegram-status","Создаём одноразовый запрос…");
   progress.setAttribute("role","status");
   showPanel(title,[progress],true);
-  const active=()=>telegramFlow===flow && panelDialog.open;
+  const active=()=>!navigatingAway && telegramFlow===flow && panelDialog.open;
   try{
     const req=await api("/auth/telegram/start","POST",{mode});
     flow.id=req.id;
@@ -1133,7 +1183,7 @@ async function startTelegram(mode){
         const result=await api("/auth/telegram/finish","POST",{id:flow.id});
         if(!active())return;
         flow.finished=true;stopTelegramTimers(flow);
-        location.reload();
+        reloadCurrentPage();
       }catch(error){if(active()&&!flow.ended){progress.textContent=userMessage(error);finish.disabled=false;}}
     },"telegram-button");
     finish.hidden=true;
@@ -1178,7 +1228,7 @@ function firstPasswordForm(){
   const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
   pass.input.minLength=10;pass.input.autocomplete=repeat.input.autocomplete="new-password";
   beginForm("Установить пароль",[el("p","upload-help","После установки можно будет входить по логину @"+user.username+" и паролю, даже без Telegram."),pass.wrapper,repeat.wrapper],async()=>{
-    if(pass.input.value!==repeat.input.value)throw new Error("Пароли не совпадают");
+    if(pass.input.value!==repeat.input.value)throw new UserFacingError("Пароли не совпадают");
     await api("/auth/password","POST",{password:pass.input.value});hasPassword=true;
   },null,"Сохранить",true);
 }
@@ -1268,7 +1318,7 @@ function deleteAccountForm(){
     el("p","upload-help","При необходимости сначала сохрани резервную копию через «Экспорт и импорт». После удаления можно зарегистрироваться заново."),
     confirmation.wrapper
   ],async()=>{
-    if(confirmation.input.value!==user.username)throw new Error("Введи свой логин точно, без @");
+    if(confirmation.input.value!==user.username)throw new UserFacingError("Введи свой логин точно, без @");
     await api("/auth/account","DELETE",{username:confirmation.input.value});
     location.replace("/");
   },null,"Удалить аккаунт");
@@ -1306,7 +1356,7 @@ async function activityPanel(){
 }
 async function downloadBackup(){
   const response=await fetch("/api/export");
-  if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Не удалось экспортировать");}
+  if(!response.ok){const body=await response.json().catch(()=>({}));throw new UserFacingError(body.detail||"Не удалось экспортировать");}
   const link=document.createElement("a");const url=URL.createObjectURL(await response.blob());
   link.href=url;link.download="wishtrack-backup.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
@@ -1479,17 +1529,17 @@ function openDialog(){
 }
 function reloadCurrentPage(){
   if(navigatingAway)return;
-  navigatingAway=true;ready=false;++loadId;clearTimeout(searchTimer);
+  invalidatePage();
   document.body.style.visibility="hidden";
   location.reload();
 }
 async function recheckSession({refreshList=true}={}){
-  if(!initialized||checkingSession||navigatingAway||document.visibilityState==="hidden")return;
+  if(!initialized||checkingSession||!ensureActivePage()||document.visibilityState==="hidden")return;
   checkingSession=true;
   const previous=user?.username??null;
   try{
     const me=await api("/auth/me");
-    if(navigatingAway)return;
+    if(!ensureActivePage())return;
     if((me.user?.username??null)!==previous||me.setup_required!==setupRequired||
        me.telegram_enabled!==telegramEnabled){
       reloadCurrentPage();return;
@@ -1525,6 +1575,7 @@ async function initialize(){
     }
     ready=true;await load();initialized=true;
   }catch(error){
+    if(!ensureActivePage())return;
     $("workspace").hidden=false;$("hero").hidden=true;$("list-controls").hidden=true;$("owner-tools").hidden=true;
     notify(userMessage(error));
   }
@@ -1532,10 +1583,8 @@ async function initialize(){
 // BFCache может вернуть DOM и JavaScript без повторной инициализации.
 // Скрываем устаревший экран перед восстановлением и заново проверяем сессию.
 window.addEventListener("pagehide",event=>{
-  if(event.persisted){
-    navigatingAway=true;ready=false;++loadId;clearTimeout(searchTimer);
-    document.body.style.visibility="hidden";
-  }
+  invalidatePage();
+  if(event.persisted)document.body.style.visibility="hidden";
 });
 window.addEventListener("pageshow",event=>{
   if(event.persisted){

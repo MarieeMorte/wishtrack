@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -117,6 +117,9 @@ def create_app(database_url=None):
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
+        # Даже старые закладки на файл HTML должны открыть свежий документ.
+        if request.url.path == "/static/index.html":
+            return RedirectResponse("/", status_code=307, headers={"Cache-Control": "no-store"})
         response = await call_next(request)
         # HTML и его скрипт/стили должны принадлежать одной версии интерфейса.
         if request.url.path in {"/static/index.html", "/static/script.js", "/static/style.css"}:
@@ -485,16 +488,23 @@ def create_app(database_url=None):
     @app.get("/u/{username}", include_in_schema=False)
     @app.get("/wish/{product_id}", include_in_schema=False)
     def index(product_id: int | None = None, username: str | None = None):
-        # Хеши содержимого меняют URL ресурсов при любом обновлении, даже без
-        # изменения версии API. HTML нельзя брать из устаревшего HTTP-кеша.
+        # Разметка и JS передаются одним ответом: браузер не может
+        # подставить скрипт другой версии из независимого HTTP-кеша.
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        for filename in ("script.js", "style.css"):
-            revision = sha256((STATIC / filename).read_bytes()).hexdigest()[:16]
-            path = f"/static/{filename}"
-            html = html.replace(f'"{path}"', f'"{path}?v={revision}"')
+        script = (STATIC / "script.js").read_text(encoding="utf-8")
+        css_revision = sha256((STATIC / "style.css").read_bytes()).hexdigest()[:16]
+        revision = sha256((html + script + css_revision).encode("utf-8")).hexdigest()[:16]
+        html = html.replace('<script src="/static/script.js" defer></script>', '')
+        html = html.replace('</head>', f'<meta name="wishtrack-ui" content="{revision}">\n</head>')
+        html = html.replace('"/static/style.css"', f'"/static/style.css?v={css_revision}"')
+        # Скрипт выполняется после создания всех элементов документа.
+        # Исходник хранится отдельно в проекте; в ответ добавляется только
+        # доверенный JS из локального файла, никаких данных пользователей.
+        html = html.replace('</body>', '<script>\n' + script.replace('</script', '<\\/script') + '\n</script>\n</body>')
         return HTMLResponse(html, headers={
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
+            "X-WishTrack-UI-Revision": revision,
         })
 
     @app.get("/api/health")

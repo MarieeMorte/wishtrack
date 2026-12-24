@@ -1003,7 +1003,7 @@ def test_secret_reservation_owner_views_identical_and_closed_cancellation(client
 
 
 def test_frontend_cache_and_dom_contract(client):
-    """HTML, CSS и JS согласованы; новая версия ресурсов получает новый URL."""
+    """HTML и JS поставляются вместе, CSS версионируется; нет устаревшей разметки."""
     from hashlib import sha256
     from html.parser import HTMLParser
     import json
@@ -1036,10 +1036,18 @@ def test_frontend_cache_and_dom_contract(client):
         assert "no-cache" in asset.headers["cache-control"]
         assert "must-revalidate" in asset.headers["cache-control"]
         revision = sha256(asset.content).hexdigest()[:16]
-        assert f'"/static/{filename}?v={revision}"' in response.text
+        if filename == "style.css":
+            assert f'"/static/{filename}?v={revision}"' in response.text
         if filename == "script.js":
+            assert '<script src="/static/script.js' not in response.text
+            assert "<script>\n" + asset.text.replace("</script", "<\\/script") + "\n</script>" in response.text
+            assert response.text.index("id=\"products\"") < response.text.index("const REQUIRED_IDS")
+            assert f'<meta name="wishtrack-ui" content="{response.headers["x-wishtrack-ui-revision"]}">' in response.text
             required = json.loads(re.search(r"const REQUIRED_IDS\s*=\s*(\[.*?\]);", asset.text).group(1))
             assert set(required) <= set(parser.ids)
             literal_ids = set(re.findall(r'\$\("([^"]+)"\)', asset.text))
             assert literal_ids <= set(required)
+    old_url = client.get("/static/index.html", follow_redirects=False)
+    assert old_url.status_code == 307 and old_url.headers["location"] == "/"
+    assert old_url.headers["cache-control"] == "no-store"
     assert client.get("/api/auth/me").headers["cache-control"] == "no-store"
