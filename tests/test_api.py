@@ -1235,3 +1235,46 @@ def test_legacy_schema_upgrade_preserves_account_offers_images_history(tmp_path)
             if attempt==1:
                 fresh=updated.post(f"/api/products/{pid}/offers",json={"url":"https://example.org/new"}).json()
                 assert fresh["id"]>deleted["id"] and fresh["price"] is None
+
+
+def test_freeze_initial_price_then_restore_saved_order(client):
+    expensive = product(client, "Дорогое")
+    cheap = product(client, "Дешёвое")
+    no_price = product(client, "Без цены")
+    a = offer(client, expensive, "https://ozon.ru/item/expensive", "300.15")
+    offer(client, cheap, "https://example.org/item/cheap", "100.25")
+    freeze = "/api/products/order/freeze"
+    first = {"sort":"price_asc", "only_if_unordered":True}
+    ids = lambda: [p["id"] for p in client.get("/api/products?sort=manual").json()]
+    assert client.post(freeze, json=first).status_code == 204
+    assert ids() == [cheap, expensive, no_price]
+    assert client.put(f"/api/offers/{a['id']}", json={"url":a["url"], "price":"1.15"}).status_code == 200
+    assert ids() == [cheap, expensive, no_price]
+    assert client.post(freeze, json=first).status_code == 204
+    assert ids() == [cheap, expensive, no_price]
+    assert client.put("/api/products/order", json={"product_ids":[no_price, expensive, cheap]}).status_code == 204
+    assert client.post(freeze, json=first).status_code == 204
+    assert ids() == [no_price, expensive, cheap]
+    later = product(client, "Новое")
+    assert client.post(freeze, json=first).status_code == 204
+    assert ids() == [no_price, expensive, cheap, later]
+    guest = TestClient(client.app, headers=HEADERS)
+    assert guest.post(freeze, json=first).status_code == 401
+    assert [p["id"] for p in guest.get("/api/products?sort=manual&username=dasha").json()] == ids()
+
+
+def test_freeze_keeps_visible_filtered_order(client):
+    a, b, c = [product(client, name) for name in ("Тест А", "Скрытый", "Тест В")]
+    offer(client, a, "https://ozon.ru/a", 10)
+    offer(client, b, "https://ozon.ru/b", 20)
+    offer(client, c, "https://ozon.ru/c", 30)
+    path = "/api/products/order/freeze"
+    assert client.post(path, json={"sort":"price_asc","visible_ids":[c,a]}).status_code == 204
+    ids = lambda query="": [p["id"] for p in client.get("/api/products?sort=manual"+query).json()]
+    assert ids() == [c,b,a]
+    assert ids("&q=Тест") == [c,a]
+    other = visitor(client, "freeze_other")
+    unrelated = product(other, "Чужой")
+    assert other.post(path, json={"sort":"price_desc","visible_ids":[c,a]}).status_code == 204
+    assert [p["id"] for p in other.get("/api/products?sort=manual").json()] == [unrelated]
+    assert ids() == [c,b,a]

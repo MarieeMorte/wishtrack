@@ -102,7 +102,10 @@ function ownerQuery(query = new URLSearchParams()) {
   return query;
 }
 let view = "active";
-let activeSort = "newest";
+let activeSort = "manual";
+let freezingOrder = false;
+let renderedSort = null;
+let renderedView = null;
 let savingOrder = false;
 let searchTimer = null;
 let saveAction = null;
@@ -110,7 +113,7 @@ let pasteImageAction = null;
 let confirmAction = null;
 let previewURL = null;
 const money = value => new Intl.NumberFormat("ru-RU", {
-  style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2,
+  style: "currency", currency: "RUB", minimumFractionDigits: 2, maximumFractionDigits: 2,
 }).format(Number(value));
 
 function el(tag, className = "", text = "") {
@@ -225,7 +228,14 @@ function configurePrice(input){
     }
   }
   input.addEventListener("input",update);
-  input.addEventListener("change",update);
+  function formatPrice(){
+    if(!priceValidation(input)&&input.value!==""){
+      input.value=input.valueAsNumber.toFixed(2);
+      priceValidation(input);
+    }
+    update();
+  }
+  input.addEventListener("change",formatPrice);
   input.addEventListener("invalid",event=>{
     const message=priceValidation(input);
     if(message&&dialog.open&&form.contains(input)){
@@ -235,7 +245,7 @@ function configurePrice(input){
       input.focus();
     }
   });
-  priceValidation(input);
+  formatPrice();
 }
 
 function field({label, name, value, type, multiline, required, maxLength, placeholder, step, min}) {
@@ -961,7 +971,7 @@ function hasFilters() {
   return $("search").value.trim()||$("priority-filter").value||$("market-filter").value||$("min-price").value||$("max-price").value||$("stale-filter").value;
 }
 function manualMode(){
-  return ownsList&&!detailId&&view==="active"&&$("sort").value==="manual"&&!hasFilters();
+  return ownsList&&!detailId&&view==="active"&&activeSort==="manual"&&!freezingOrder&&!hasFilters();
 }
 function updateManualHint(){
   const show=ownsList&&!detailId&&view==="active"&&$("sort").value==="manual";
@@ -973,10 +983,10 @@ async function saveManualOrder(ids){
   if(savingOrder||!manualMode())return;
   const previous=orderIds();
   if(ids.join(",")===previous.join(","))return;
-  savingOrder=true;root.classList.add("order-saving");
+  savingOrder=true;$("sort").disabled=true;root.classList.add("order-saving");
   try{await api("/products/order","PUT",{product_ids:ids});await load();}
   catch(error){await load();notify(userMessage(error));}
-  finally{savingOrder=false;root.classList.remove("order-saving");}
+  finally{savingOrder=false;$("sort").disabled=false;root.classList.remove("order-saving");}
 }
 function moveBy(id,delta){
   const ids=orderIds(), index=ids.indexOf(id), next=index+delta;
@@ -1040,6 +1050,7 @@ function reorderBar(card,product,index,total){
 }
 
 function render(products) {
+  renderedView=view;renderedSort=detailId?null:$("sort").value;
   stopChart(root);
   root.replaceChildren();
   updateManualHint();
@@ -1127,7 +1138,7 @@ async function toggleSubscription(event){
   }finally{control.disabled=false;}
 }
 async function load() {
-  if (!ready || !ensureActivePage()) return;
+  if (!ready || freezingOrder || !ensureActivePage()) return;
   const id = ++loadId;
   notify();
   try {
@@ -1143,6 +1154,12 @@ async function load() {
       const [products,summary,currentProfile]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery()),
         profileUsername?api("/profile/"+encodeURIComponent(profileUsername)):Promise.resolve(user)]);
       if(id!==loadId||!ensureActivePage())return;
+      // Новые/восстановленные позиции в ручном режиме закрепляем в конце,
+      // чтобы даже после удаления старых товаров их порядок сохранился.
+      if(ownsList&&view==="active"&&activeSort==="manual"&&products.some(p=>p.manual_position===null)){
+        await api("/products/order/freeze","POST",{sort:"manual",only_if_unordered:true});
+        if(id!==loadId||!ensureActivePage())return;
+      }
       profile=currentProfile;syncSubscriptionButtons();renderProfile();
       renderSummary(summary);render(products);
     }
@@ -1168,12 +1185,30 @@ if(detailId){
   for(const id of ["min-price","max-price"])configurePrice($(id));
   for(const id of ["search","min-price","max-price"])$(id).addEventListener("input",scheduleLoad);
   for(const id of ["priority-filter","market-filter","stale-filter"])$(id).addEventListener("change",load);
-  $("sort").addEventListener("change",()=>{
-    if(view==="active"){
-      activeSort=$("sort").value;
-      try{localStorage.setItem("wishtrack-sort-v2:"+(profile?.username||""),activeSort);}catch(e){}
+  $("sort").addEventListener("change",async()=>{
+    const control=$("sort");
+    if(view!=="active"){load();return;}
+    const next=control.value,previous=activeSort;
+    if(next==="manual"&&previous!=="manual"&&ownsList){
+      // Запоминаем именно тот список, который уже успел увидеть пользователь.
+      const visible=renderedView==="active"&&renderedSort===previous?orderIds():[];
+      ++loadId;clearTimeout(searchTimer);
+      freezingOrder=true;control.disabled=true;
+      let error=null;
+      try{
+        await api("/products/order/freeze","POST",{sort:previous,visible_ids:visible});
+        activeSort="manual";
+      }catch(e){error=e;}
+      finally{
+        freezingOrder=false;control.disabled=false;
+        if(view==="active")control.value=activeSort;
+        await load();
+        if(error)notify(userMessage(error));
+      }
+    }else{
+      activeSort=next;
+      await load();
     }
-    load();
   });
 }
 function authForm(register) {
@@ -1413,11 +1448,14 @@ function barGroup(title, entries) {
 async function statsPanel() {
   const stats=await api("/stats");
   const grid=el("div","stats-grid");
-  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("В архиве",stats.deferred),metric("Стоимость желаний",money(stats.total_price)),metric("Потрачено (известные покупки)",money(stats.spent)));
+  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("Стоимость желаний",money(stats.total_price)),metric("Потрачено (известные покупки)",money(stats.spent)));
   const progress=el("section","stat-progress"),track=el("div","stat-track"),fill=el("div","stat-fill");
   fill.style.width=stats.completion_percent+"%";track.append(fill);
   progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
-  showPanel("Статистика",[grid,progress,barGroup("Приоритет активных желаний",Object.entries(stats.priority).map(([k,v])=>[priorityNames[k],v])),barGroup("Предложения по магазинам",Object.entries(stats.shops))]);
+  const known=["Ozon","Wildberries","Яндекс Маркет"];
+  const shops=known.map(name=>[name,stats.shops[name]||0]);
+  shops.push(["Другой магазин",Object.entries(stats.shops).filter(([name])=>!known.includes(name)).reduce((sum,[,count])=>sum+count,0)]);
+  showPanel("Статистика",[grid,progress,barGroup("Приоритет активных желаний",Object.entries(stats.priority).map(([k,v])=>[priorityNames[k],v])),barGroup("Предложения по магазинам",shops)]);
 }
 async function downloadBackup(){
   assertActivePage();
@@ -1643,9 +1681,13 @@ async function initialize(){
     if(!detailId){
       profile=profileUsername?await api("/profile/"+encodeURIComponent(profileUsername)):user;
       ownsList=!!user && user.username===profile.username;
-      activeSort=ownsList?"newest":"manual";
-      try{const saved=localStorage.getItem("wishtrack-sort-v2:"+profile.username);if(["manual","price_asc","price_desc","newest","priority"].includes(saved))activeSort=saved;}catch(e){}
+      activeSort="manual";
       $("sort").value=activeSort;
+      if(ownsList){
+        $("sort").disabled=true;
+        try{await api("/products/order/freeze","POST",{sort:"price_asc",only_if_unordered:true});}
+        finally{$("sort").disabled=false;}
+      }
       privacyUi();syncSubscriptionButtons();renderProfile();
       $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
       $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("deferred-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;

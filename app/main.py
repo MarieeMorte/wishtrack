@@ -23,7 +23,7 @@ from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, marketplace_label, link_key, offer_output,
-    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, ProfileOutput, SubscriptionOutput, ProfileEditInput, UserSearchOutput,
+    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, OrderFreezeInput, ProfileOutput, SubscriptionOutput, ProfileEditInput, UserSearchOutput,
 )
 
 from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
@@ -110,6 +110,30 @@ def set_product_image(product: Product, data: str | None):
 def all_products(session, owner, viewer):
     return [output_product(session, p, owner, viewer) for p in owned_products(session, owner)
             if is_owner(owner, viewer) or not is_archived(p)]
+
+
+def sorted_products(result, sort):
+    if sort == "manual":
+        return sorted(result, key=lambda p: (p.manual_position is None, p.manual_position or 0, p.id))
+    if sort == "newest":
+        return sorted(result, key=lambda p: (p.min_price is None, -p.id))
+    if sort == "archived_newest":
+        return sorted(result, key=lambda p: (p.min_price is not None, p.archived_at or p.created_at), reverse=True)
+    if sort == "priority":
+        return sorted(result, key=lambda p: (p.min_price is None, PRIORITY_ORDER[p.priority], -p.id))
+    priced = [p for p in result if p.min_price is not None]
+    unpriced = [p for p in result if p.min_price is None]
+    priced.sort(key=lambda p: p.min_price, reverse=sort == "price_desc")
+    return priced + unpriced
+
+
+def persist_order(products, ids):
+    for position, product_id in enumerate(ids):
+        p = products[product_id]
+        if p.manual_order:
+            p.manual_order.position = position
+        else:
+            p.manual_order = ProductOrder(position=position)
 
 
 def create_app(database_url=None):
@@ -449,7 +473,7 @@ def create_app(database_url=None):
         deferred = [p for p in items if p.archive_kind == "deferred"]
         shop_names = sorted({"Ozon", "Wildberries", "Яндекс Маркет"} | {o.marketplace for p in active for o in p.offers})
         purchases = [p.completed_price for p in done if p.completed_price is not None]
-        return {"active":len(active), "completed":len(done), "deferred":len(deferred), "completion_percent":round(100*len(done)/len(items),1) if items else 0,
+        return {"active":len(active), "completed":len(done), "deferred":len(deferred), "completion_percent":round(100*len(done)/(len(active)+len(done)),1) if active or done else 0,
             "total_price":str(sum((p.min_price for p in active if p.min_price is not None),Decimal("0"))),
             "spent":str(sum(purchases,Decimal("0"))), "known_purchases":len(purchases),
             "priority":{key:sum(p.priority==key for p in active) for key in PRIORITY_ORDER},
@@ -624,18 +648,26 @@ def create_app(database_url=None):
             if max_price is not None and (p.min_price is None or p.min_price > max_price):
                 continue
             result.append(p)
-        if sort == "manual":
-            return sorted(result, key=lambda p: (p.manual_position is None, p.manual_position or 0, p.id))
-        if sort == "newest":
-            return sorted(result, key=lambda p: (p.min_price is None, -p.id))
-        if sort == "archived_newest":
-            return sorted(result, key=lambda p: (p.min_price is not None, p.archived_at or p.created_at), reverse=True)
-        if sort == "priority":
-            return sorted(result, key=lambda p: (p.min_price is None, PRIORITY_ORDER[p.priority], -p.id))
-        priced = [p for p in result if p.min_price is not None]
-        unpriced = [p for p in result if p.min_price is None]
-        priced.sort(key=lambda p: p.min_price, reverse=sort == "price_desc")
-        return priced + unpriced
+        return sorted_products(result, sort)
+
+    @app.post("/api/products/order/freeze", status_code=204)
+    def freeze_order(data: OrderFreezeInput, request: Request, session: Session = Depends(get_session)):
+        viewer = require_user(request, session)
+        session.scalar(select(User.id).where(User.id == viewer.id).with_for_update())
+        products = {p.id: p for p in owned_products(session, viewer) if not is_archived(p)}
+        outputs = [product_output(p) for p in products.values()]
+        # Первое открытие: цена. Если ручной порядок уже есть, не сбрасываем его.
+        sort = "manual" if data.only_if_unordered and any(p.manual_position is not None for p in outputs) else data.sort
+        ids = [p.id for p in sorted_products(outputs, sort)]
+        if not data.only_if_unordered:
+            # При переходе в ручной режим сохраняем фактически показанный порядок.
+            # При фильтрах заменяем только места видимых карточек, остальные не теряются.
+            visible = list(dict.fromkeys(i for i in data.visible_ids if i in products))
+            visible_set = set(visible)
+            ordered = iter(visible)
+            ids = [next(ordered) if i in visible_set else i for i in ids]
+        persist_order(products, ids)
+        session.commit()
 
     @app.put("/api/products/order", status_code=204)
     def reorder_products(data: OrderInput, request: Request, session: Session = Depends(get_session)):
@@ -645,12 +677,7 @@ def create_app(database_url=None):
         ids = data.product_ids
         if len(ids) != len(products) or len(ids) != len(set(ids)) or set(ids) != set(products):
             raise HTTPException(409, "Список изменился. Обновите страницу и повторите сортировку.")
-        for position, product_id in enumerate(ids):
-            p = products[product_id]
-            if p.manual_order:
-                p.manual_order.position = position
-            else:
-                p.manual_order = ProductOrder(position=position)
+        persist_order(products, ids)
         record_activity(session, viewer, viewer, "reordered", "Порядок желаний")
         session.commit()
 

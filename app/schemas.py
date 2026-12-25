@@ -264,6 +264,12 @@ class OrderInput(BaseModel):
     product_ids: list[int] = Field(max_length=10000)
 
 
+class OrderFreezeInput(BaseModel):
+    sort: Literal["price_asc", "price_desc", "newest", "priority", "manual"] = "price_asc"
+    visible_ids: list[int] = Field(default_factory=list, max_length=10000)
+    only_if_unordered: bool = False
+
+
 
 class ActivityOutput(BaseModel):
     id: int
