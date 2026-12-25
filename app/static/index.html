@@ -52,13 +52,13 @@
         <h1><span id="list-title" class="hero-title">Мой вишлист</span><span>.</span></h1>
         <div id="hero-profile" class="hero-profile" hidden></div>
         <p id="visibility-status" class="visibility-status" hidden></p>
-        <div class="summary">
-          <span><strong id="product-count">—</strong> <span id="product-word">товаров</span></span>
-          <span class="summary-dot">·</span>
-          <span><strong id="offer-count">—</strong> <span id="offer-word">предложений</span></span>
-          <span class="summary-dot" id="stale-dot" hidden>·</span>
-          <span id="stale-summary" hidden><strong id="stale-count">—</strong> <span id="stale-word">цен требуют проверки</span></span>
+      </div>
+      <div class="summary" aria-label="Сводка вишлиста">
+        <div class="summary-metrics">
+          <div class="summary-item"><strong id="product-count">—</strong><span id="product-word">товаров</span></div>
+          <div class="summary-item"><strong id="offer-count">—</strong><span id="offer-word">предложений</span></div>
         </div>
+        <span id="stale-summary" hidden><strong id="stale-count">—</strong> <span id="stale-word">цен требуют проверки</span></span>
       </div>
       <div class="hero-side">
         <div class="total-box">
@@ -70,18 +70,20 @@
         <button id="subscribe-list" class="button gold subscription-toggle" type="button" hidden>Сохранить вишлист</button>
       </div>
     </section>
-    <nav class="owner-tools" id="owner-tools" hidden aria-label="Управление вишлистом">
-      <button id="share-list" class="button outline">Поделиться вишлистом</button>
-      <button id="settings-btn" class="button outline">Настройки</button>
-      <button id="stats-btn" class="button outline">Статистика</button>
-      <button id="backup-btn" class="button outline">Экспорт</button>
-    </nav>
     <section class="catalog" aria-label="Товары">
       <div id="list-controls">
-        <div class="view-tabs" aria-label="Разделы вишлиста">
-          <button type="button" class="tab active" id="active-tab" aria-pressed="true">Желания <span id="active-count">—</span></button>
-          <button type="button" class="tab" id="deferred-tab" aria-pressed="false">Архив <span id="deferred-count">—</span></button>
-          <button type="button" class="tab" id="archive-tab" aria-pressed="false">Исполнено <span id="archive-count">—</span></button>
+        <div class="catalog-toolbar">
+          <div class="view-tabs" aria-label="Разделы вишлиста">
+            <button type="button" class="tab active" id="active-tab" aria-pressed="true">Желания <span id="active-count">—</span></button>
+            <button type="button" class="tab" id="deferred-tab" aria-pressed="false">Архив <span id="deferred-count">—</span></button>
+            <button type="button" class="tab" id="archive-tab" aria-pressed="false">Исполнено <span id="archive-count">—</span></button>
+          </div>
+          <nav class="owner-tools" id="owner-tools" hidden aria-label="Управление вишлистом">
+            <button id="share-list" class="button outline">Поделиться вишлистом</button>
+            <button id="settings-btn" class="button outline">Настройки</button>
+            <button id="stats-btn" class="button outline">Статистика</button>
+            <button id="backup-btn" class="button outline">Экспорт</button>
+          </nav>
         </div>
         <div class="section-head search-row">
           <label class="search">Поиск <input type="search" id="search" name="wishtrack_wish_query" maxlength="150" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Название или описание"></label>
@@ -93,8 +95,8 @@
           <div class="filters">
             <label>Приоритет <select id="priority-filter"><option value="">Любой</option><option value="high">Очень хочу</option><option value="normal">Хочу</option><option value="low">Когда-нибудь</option></select></label>
             <label>Маркетплейс <select id="market-filter"><option value="">Все магазины</option><option>Ozon</option><option>Wildberries</option><option>Яндекс Маркет</option><option>Другой магазин</option></select></label>
-            <label>Лучшая цена от, ₽ <input type="number" id="min-price" min="0" max="9999999999.99" step="1" autocomplete="off" inputmode="decimal" placeholder="0"></label>
-            <label>Лучшая цена до, ₽ <input type="number" id="max-price" min="0" max="9999999999.99" step="1" autocomplete="off" inputmode="decimal" placeholder="Любая"></label>
+            <div class="price-field"><label for="min-price">Лучшая цена от, ₽</label><input type="number" id="min-price" min="0" max="9999999999.99" step="any" autocomplete="off" inputmode="decimal" placeholder="0"></div>
+            <div class="price-field"><label for="max-price">Лучшая цена до, ₽</label><input type="number" id="max-price" min="0" max="9999999999.99" step="any" autocomplete="off" inputmode="decimal" placeholder="Любая"></div>
             <label class="freshness-filter">Актуальность цен <select id="stale-filter"><option value="">Любая</option><option value="stale">Есть устаревшие цены</option><option value="fresh">Нет устаревших цен</option></select></label>
             <button type="button" class="button quiet" id="reset-filters">Сбросить фильтры</button>
           </div>

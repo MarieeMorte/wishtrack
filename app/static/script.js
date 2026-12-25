@@ -2,7 +2,7 @@
 "use strict";
 
 // Проверяем согласованность разметки и скрипта ДО обращения к элементам.
-const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "find-users-suggestions", "find-users-status", "find-users-options", "find-users-all", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "deferred-tab", "deferred-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
+const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "find-users-suggestions", "find-users-status", "find-users-options", "find-users-all", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "deferred-tab", "deferred-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
 const refreshParameter = "_wt_refresh";
 const recoveryAttempt = new URL(location.href).searchParams.has(refreshParameter);
 const revision = document.querySelector('meta[name="wishtrack-ui"]')?.content
@@ -201,9 +201,6 @@ function priceValidation(input){
   input.setCustomValidity("");
   let message="";
   const value=input.valueAsNumber, minimum=Number(input.dataset.priceMinimum??input.min??0);
-  // При шаге 1 базу шага задаёт текущее значение, чтобы при редактировании
-  // старые цены с копейками не округлялись и не считались ошибочными.
-  if(input.step==="1"&&!input.validity.badInput)input.defaultValue=input.value;
   if(input.validity.badInput)message="Введите корректную цену.";
   else if(input.validity.valueMissing)message="Укажите цену.";
   else if(input.value!==""&&!Number.isFinite(value))message="Введите корректную цену.";
@@ -213,12 +210,19 @@ function priceValidation(input){
   input.setCustomValidity(message);
   return message;
 }
+let priceFieldSequence=0;
 function configurePrice(input){
   input.dataset.priceMinimum=input.min||"0";
-  input.removeAttribute("min");
-  input.step="1";
+  input.step="any"; // Дробные цены допустимы, шаг в рубль задают наши стрелки.
   input.max="9999999999.99";
   input.inputMode="decimal";
+  input.classList.add("price-input");
+  const shell=el("span","price-stepper");
+  input.before(shell);shell.append(input);
+  const arrows=el("span","price-step-arrows");
+  shell.append(arrows);
+  const minimum=Math.round(Number(input.dataset.priceMinimum)*100);
+  const maximum=Math.round(Number(input.max)*100);
   let shownMessage="";
   function update(){
     const message=priceValidation(input);
@@ -227,15 +231,67 @@ function configurePrice(input){
       shownMessage=message;
     }
   }
-  input.addEventListener("input",update);
   function formatPrice(){
     if(!priceValidation(input)&&input.value!==""){
-      input.value=input.valueAsNumber.toFixed(2);
-      priceValidation(input);
+      const formatted=input.valueAsNumber.toFixed(2);
+      if(input.value!==formatted)input.value=formatted;
     }
     update();
   }
-  input.addEventListener("change",formatPrice);
+  function stepPrice(direction){
+    // Считаем в целых копейках, меняя только рублёвую часть.
+    // При попадании за границу оставляем последнее допустимое значение.
+    if(input.disabled||input.readOnly||input.validity.badInput)return;
+    const empty=input.value==="";
+    if(empty&&direction<0)return;
+    if(!empty&&priceValidation(input))return;
+    const current=empty?0:Math.round(input.valueAsNumber*100);
+    const next=current+direction*100;
+    if(next<minimum||next>maximum)return;
+    const formatted=(next/100).toFixed(2);
+    if(input.value!==formatted){
+      input.value=formatted;
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    }
+  }
+  function makeArrow(direction){
+    const control=el("button","price-step "+(direction>0?"price-up":"price-down"));
+    control.type="button";
+    const title=direction>0?"Увеличить цену на 1 ₽":"Уменьшить цену на 1 ₽";
+    control.title=title;control.setAttribute("aria-label",title);
+    let hold=null,repeat=null;
+    function stop(){
+      clearTimeout(hold);clearInterval(repeat);hold=null;repeat=null;
+      control.classList.remove("pressed");
+    }
+    control.addEventListener("pointerdown",event=>{
+      if(event.button!==0)return;
+      event.preventDefault();
+      stop();
+      // Не теряем фокус и не запускаем повторное форматирование при клике.
+      if(document.activeElement!==input)input.focus({preventScroll:true});
+      control.setPointerCapture(event.pointerId);
+      control.classList.add("pressed");
+      stepPrice(direction);
+      hold=setTimeout(()=>{
+        repeat=setInterval(()=>{
+          if(!control.isConnected||!control.getClientRects().length){stop();return;}
+          stepPrice(direction);
+        },95);
+      },380);
+    });
+    for(const name of ["pointerup","pointercancel","lostpointercapture"])control.addEventListener(name,stop);
+    // Клавиатурный или вспомогательный клик (клик мышью уже учтён при pointerdown).
+    control.addEventListener("click",event=>{if(event.detail===0)stepPrice(direction);});
+    return control;
+  }
+  arrows.append(makeArrow(1),makeArrow(-1));
+  input.addEventListener("keydown",event=>{
+    if(event.key!=="ArrowUp"&&event.key!=="ArrowDown")return;
+    event.preventDefault();stepPrice(event.key==="ArrowUp"?1:-1);
+  });
+  input.addEventListener("input",update);
+  input.addEventListener("blur",formatPrice);
   input.addEventListener("invalid",event=>{
     const message=priceValidation(input);
     if(message&&dialog.open&&form.contains(input)){
@@ -249,7 +305,8 @@ function configurePrice(input){
 }
 
 function field({label, name, value, type, multiline, required, maxLength, placeholder, step, min}) {
-  const wrapper = el("label", "", label);
+  const numeric=type==="number"&&min!==undefined;
+  const wrapper=numeric?el("div","price-field"):el("label","",label);
   const input = document.createElement(multiline ? "textarea" : "input");
   if (name) input.name = name;
   if (!multiline) input.type = type || "text";
@@ -263,8 +320,13 @@ function field({label, name, value, type, multiline, required, maxLength, placeh
   if (placeholder) input.placeholder = placeholder;
   if (step) input.step = step;
   if (min !== undefined) input.min = min;
-  if(type==="number"&&min!==undefined)configurePrice(input);
+  if(numeric){
+    input.id="price-field-"+(++priceFieldSequence);
+    const caption=el("label","",label);caption.htmlFor=input.id;
+    wrapper.append(caption);
+  }
   wrapper.append(input);
+  if(numeric)configurePrice(input);
   return {wrapper, input};
 }
 
@@ -850,7 +912,7 @@ function renderProduct(product) {
       (product.completed_price!==null?" · Покупка: "+money(product.completed_price):"")));
   }
   const controls = el("div", "product-controls");
-  if(product.can_edit_offers) controls.append(button("＋ Предложение", () => offerForm(product), product.can_manage?"action-primary":"action-secondary"));
+  const addOffer=product.can_edit_offers?button("＋ Предложение",()=>offerForm(product),"product-add-offer "+(product.can_manage?"action-primary":"action-secondary")):null;
   if(product.can_manage) controls.append(
     button("Изменить", () => productForm(product), "action-secondary"),
     ...(archived?[button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"action-primary")]:[
@@ -873,12 +935,11 @@ function renderProduct(product) {
   if(!user && !product.can_manage && !archived) controls.append(button("Войти, чтобы зарезервировать",()=>authForm(false),"action-secondary"));
   if(!product.can_edit_offers && !archived && !user) info.append(el("p","upload-help","Для редактирования предложений требуется вход."));
 
-  const commentsToggle=el("button","button action-secondary","Комментарии ("+product.comment_count+")");
+  const commentsToggle=el("button","button comments-toggle");
+  commentsToggle.append(el("span","","Комментарии ("+product.comment_count+")"),el("span","chevron"));
   commentsToggle.type="button";commentsToggle.setAttribute("aria-controls","comments-"+product.id);
-  controls.append(commentsToggle);
   if(product.can_manage) controls.append(
     button("Удалить", () => askDelete("/products/" + product.id,"Удалить товар?","Товар «" + product.name + "» будет удалён вместе со всеми предложениями, фотографией и историей цен."), "action-danger"));
-  info.append(controls);
   const priceArea = el("div","price-area");
   const priceBlock = el("div");
   if (product.min_price !== null) {
@@ -890,10 +951,16 @@ function renderProduct(product) {
   toggle.setAttribute("aria-controls","offers-" + product.id);
   const historyToggle=el("button","history-toggle","История цен");
   historyToggle.type="button";historyToggle.append(el("span","chevron"));historyToggle.setAttribute("aria-controls","history-"+product.id);
-  priceArea.append(priceBlock,toggle,historyToggle);
+  priceArea.append(priceBlock);
+  if(addOffer)priceArea.append(addOffer);
   const staleCount = product.offers.filter(o => o.is_stale).length;
   if (staleCount && !archived) priceArea.append(el("span","stale-summary-chip",staleCount + " " + plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки"));
   top.append(picture(product.image_url,product.name),info,priceArea);
+  if(controls.children.length)top.append(controls);else top.classList.add("no-actions");
+  const footer=el("div","product-footer");
+  const disclosures=el("div","product-disclosures");
+  disclosures.append(toggle,historyToggle,commentsToggle);
+  footer.append(disclosures);
   const panel = el("section","offers-panel");
   panel.id = "offers-" + product.id;
   panel.setAttribute("aria-label","Предложения: " + product.name);
@@ -932,7 +999,7 @@ function renderProduct(product) {
     if(commentsExpanded.has(product.id))commentsExpanded.delete(product.id);else commentsExpanded.add(product.id);
     updateComments();
   });
-  card.append(top,panel,historyPanel,commentsPanel);
+  card.append(top,footer,panel,historyPanel,commentsPanel);
   commentsPanel.hidden=!commentsExpanded.has(product.id);
   commentsToggle.setAttribute("aria-expanded",String(!commentsPanel.hidden));
   if(!commentsPanel.hidden)requestAnimationFrame(()=>{if(commentsPanel.isConnected)loadComments(product,commentsPanel);});
@@ -950,7 +1017,6 @@ function renderSummary(summary) {
   $("stale-count").textContent = summary.stale_count;
   $("stale-word").textContent = plural(summary.stale_count,["цена требует","цены требуют","цен требуют"]) + " проверки";
   $("stale-summary").hidden = !summary.stale_count;
-  $("stale-dot").hidden = !summary.stale_count;
   $("active-count").textContent=summary.active_count;
   $("archive-count").textContent=summary.archived_count;
   $("deferred-count").textContent=summary.deferred_count;
@@ -1046,7 +1112,7 @@ function reorderBar(card,product,index,total){
     grip.addEventListener("pointercancel",stop);grip.addEventListener("lostpointercapture",stop);
   });
   const arrows=el("div","order-arrows");arrows.append(up,down);
-  bar.append(grip,arrows);card.prepend(bar);
+  bar.append(grip,arrows);card.querySelector(".product-footer").append(bar);
 }
 
 function render(products) {
@@ -1479,7 +1545,7 @@ function barGroup(title, entries) {
 async function statsPanel() {
   const stats=await api("/stats");
   const grid=el("div","stats-grid");
-  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("Стоимость желаний",money(stats.total_price)),metric("Потрачено (известные покупки)",money(stats.spent)));
+  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("Стоимость желаний",money(stats.total_price)),metric("Подарено на сумму",money(stats.spent)));
   const progress=el("section","stat-progress"),track=el("div","stat-track"),fill=el("div","stat-fill");
   fill.style.width=stats.completion_percent+"%";track.append(fill);
   progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));

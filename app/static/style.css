@@ -764,3 +764,231 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
   .signed-in .account-nav .button{padding-inline:13px}
 }
 @media(max-width:760px){.people-suggestions{width:100%;max-width:100%}}
+
+/* Рублёвый шаг без автокоррекции нативного spinner. */
+.price-field{display:grid;min-width:0;gap:6px}
+.price-stepper{display:block;position:relative;min-width:0;width:100%}
+.price-stepper .price-input{
+  display:block;width:100%;padding-right:34px;
+  font-variant-numeric:tabular-nums;letter-spacing:normal;
+  appearance:textfield;-moz-appearance:textfield;
+}
+.price-input::-webkit-outer-spin-button,.price-input::-webkit-inner-spin-button{
+  -webkit-appearance:none;margin:0;
+}
+.price-step-arrows{
+  position:absolute;display:grid;grid-template-rows:1fr 1fr;
+  top:4px;bottom:4px;right:4px;width:25px;gap:1px;
+  border-radius:5px;overflow:hidden;border:1px solid var(--line);background:var(--card);
+}
+.price-step{
+  display:grid;place-items:center;min-height:0;border:0;padding:0;
+  color:var(--violet);background:transparent;touch-action:none;
+  transition:background-color .12s,color .12s;cursor:pointer;
+}
+.price-step:hover,.price-step.pressed{background:var(--line)}
+.price-step:focus-visible{outline:2px solid #a78549;outline-offset:-2px}
+.price-step::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(-45deg);margin-top:3px}
+.price-step.price-down::after{transform:rotate(135deg);margin-top:0;margin-bottom:3px}
+.filters .price-field{gap:5px}
+.filters .price-stepper .price-input{padding-right:32px}
+.filters .price-step-arrows{width:24px;top:3px;bottom:3px}
+
+/* Верх личного кабинета: три смысловых блока вместо большого пустого поля. */
+.hero{
+  display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.84fr) minmax(220px,.9fr);
+  align-items:center;gap:clamp(18px,2.6vw,36px);
+  padding:30px 34px;min-height:0;
+}
+.hero-content h1{font-size:clamp(31px,3.55vw,47px)}
+.hero-profile{margin-top:15px}
+.hero .summary{
+  display:grid;gap:13px;margin:0;align-content:center;
+  border-left:1px solid #ffffff27;border-right:1px solid #ffffff27;
+  padding:11px clamp(15px,2vw,27px);min-width:0;
+}
+.summary-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.summary-item{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0}
+.summary-item strong{
+  color:#fff;font-size:clamp(28px,3vw,38px);font-weight:800;
+  line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+.summary-item span{font-size:13px;line-height:1.35;color:#f0dfe9;overflow-wrap:anywhere}
+#stale-summary{
+  display:block;width:fit-content;border-radius:7px;padding:5px 8px;
+  font-size:12px;line-height:1.4;background:#21132b35;border:1px solid #f1ce7b42;
+}
+.hero-side{min-width:0;width:100%;align-items:stretch;gap:10px;justify-content:center}
+.hero-side .total-box{width:100%;min-width:0;padding:13px 15px;text-align:left;background:#25132937}
+.hero-side .total-box strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.hero-side .button{width:100%;align-self:stretch;white-space:normal}
+.catalog{margin-top:31px}
+.catalog-toolbar{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  margin-bottom:16px;border-bottom:1px solid var(--line);
+}
+.catalog-toolbar .view-tabs{flex:0 1 auto;min-width:0;margin:0;border:0;align-self:stretch;align-items:stretch}
+.catalog-toolbar .view-tabs .tab{margin-bottom:-1px;white-space:nowrap;min-width:0}
+.catalog-toolbar .owner-tools{justify-content:flex-end;align-items:center;gap:8px;margin:0 0 7px;min-width:0}
+.catalog-toolbar .owner-tools .button{min-height:39px;padding:8px 12px;font-size:13px}
+/* Строка действий относится к разделам списка, а не к цветной шапке. */
+@media(max-width:1050px){
+  .hero{grid-template-columns:minmax(0,1fr) minmax(215px,.8fr);gap:20px;padding:25px 26px}
+  .hero-content{grid-column:1/-1}
+  .hero .summary{border-left:0;border-right:1px solid #ffffff27;padding:10px 24px 10px 0}
+  .catalog-toolbar{flex-wrap:wrap;gap:10px}
+  .catalog-toolbar .owner-tools{order:-1;width:100%;justify-content:flex-start;margin:0 0 2px}
+  .catalog-toolbar .view-tabs{width:100%;flex-basis:100%}
+}
+@media(max-width:570px){
+  .hero{grid-template-columns:1fr;gap:17px;padding:22px 18px}
+  .hero-content{grid-column:auto}
+  .hero .summary{border:0;border-top:1px solid #ffffff27;border-bottom:1px solid #ffffff27;padding:13px 0;gap:9px}
+  .summary-metrics{gap:12px}
+  .summary-item strong{font-size:28px}
+  .hero-side .total-box strong{font-size:25px}
+  .catalog{margin-top:26px}
+  .catalog-toolbar .owner-tools{gap:6px}
+  .catalog-toolbar .owner-tools .button{font-size:12px;min-height:36px;padding:7px 9px}
+  .catalog-toolbar .view-tabs{gap:4px}
+  .catalog-toolbar .view-tabs .tab{font-size:13px;padding:10px 8px}
+}
+
+/* Карточка желания: отдельные зоны данных, управления и раскрываемых разделов. */
+#products{gap:14px}
+.product{
+  border:1px solid var(--line);border-radius:16px;
+  background:var(--card);box-shadow:0 3px 14px #35233e09;
+}
+.product.archived{border-left:1px solid var(--line)}
+.product-top{
+  display:grid;grid-template-columns:108px minmax(0,1fr) minmax(170px,235px);
+  grid-template-areas:"picture info price" "picture actions price";
+  grid-template-rows:1fr auto;align-items:center;
+  column-gap:22px;row-gap:10px;padding:17px 20px;
+}
+.product-top.no-actions{grid-template-areas:"picture info price";grid-template-rows:1fr}
+.product-top .picture{
+  grid-area:picture;align-self:center;width:100%;height:auto;
+  aspect-ratio:3/4;border-radius:10px;border:1px solid var(--line);
+}
+.product-top .picture img{width:100%;height:100%;object-fit:contain}
+.product-info{grid-area:info;align-self:end;min-width:0}
+.product-top.no-actions .product-info{align-self:center}
+.product-info h3{font-size:23px;letter-spacing:-.3px;line-height:1.25;color:var(--ink)}
+.product-info .title-row{align-items:center;gap:7px 10px}
+.product-info .description{line-height:1.55;margin-top:8px}
+.product-controls{
+  grid-area:actions;align-self:start;display:flex;align-items:center;
+  flex-wrap:wrap;gap:5px;margin:0;min-width:0;
+}
+.product-controls .button{min-height:34px;padding:6px 9px;font-size:13px;border-radius:7px;line-height:1.3}
+.product-controls .action-secondary{border-color:transparent;background:transparent;color:var(--violet)}
+.product-controls .action-secondary:hover{background:var(--paper);border-color:var(--line)}
+.product-controls .action-danger{border-color:transparent;background:transparent;color:var(--red-dark)}
+.product-controls .action-danger:hover{background:#f8e9ee;border-color:#dcb4c2}
+[data-theme="dark"] .product-controls .action-secondary{border-color:transparent;background:transparent}
+[data-theme="dark"] .product-controls .action-secondary:hover{background:#35273f;border-color:#594260}
+[data-theme="dark"] .product-controls .action-danger{border-color:transparent;background:transparent}
+[data-theme="dark"] .product-controls .action-danger:hover{background:#462637;border-color:#75445b}
+.product-controls .reserve-button{border:1px solid #b99559;color:var(--ink)}
+.price-area{
+  grid-area:price;align-self:stretch;display:flex;flex-direction:column;justify-content:center;
+  align-items:stretch;text-align:left;gap:10px;padding-left:22px;
+  border-left:1px solid var(--line);min-width:0;
+}
+.price-area .from-label{font-size:12px;color:var(--muted);margin-bottom:4px}
+.price-area .best-price{font-size:27px;font-weight:800;letter-spacing:-.4px;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.price-area .product-add-offer{
+  width:100%;min-height:39px;white-space:normal;font-size:13px;
+  padding:8px 11px;background:var(--red);border-color:var(--red);color:white;
+}
+.price-area .product-add-offer:hover{background:var(--red-dark);border-color:var(--red-dark);transform:none}
+.price-area .product-add-offer.action-secondary{background:transparent;color:var(--violet);border-color:var(--line)}
+.price-area .product-add-offer.action-secondary:hover{background:var(--paper)}
+.price-area .stale-summary-chip{margin:0;line-height:1.4}
+.product-footer{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:9px;
+  padding:9px 20px;min-height:50px;border-top:1px solid var(--line);
+  background:#f9f6f7;
+}
+.product-disclosures{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0}
+.product-disclosures .toggle,.product-disclosures .history-toggle,.product-disclosures .comments-toggle{
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  margin:0;padding:7px 10px;min-height:35px;border:1px solid transparent;
+  border-radius:7px;background:transparent;color:var(--violet);
+  font-size:13px;font-weight:650;line-height:1.25;white-space:normal;
+  transition:background-color .15s,border-color .15s,color .15s;transform:none;
+}
+.product-disclosures .toggle:hover,.product-disclosures .history-toggle:hover,.product-disclosures .comments-toggle:hover,
+.product-disclosures button[aria-expanded="true"]{
+  border-color:var(--line);background:var(--card);color:var(--red-dark);
+}
+.product-disclosures button .chevron{width:6px;height:6px;flex-shrink:0}
+.product-disclosures button[aria-expanded="true"] .chevron{transform:rotate(225deg);margin-top:3px}
+.product-footer .reorder-bar{
+  gap:8px;padding:0;border:0;background:transparent;flex-shrink:0;
+  justify-content:flex-end;
+}
+.product-footer .drag-grip{padding:5px 7px;font-size:12px}
+.product-footer .order-arrow{
+  width:33px;height:33px;padding:0;border:1px solid var(--line);
+  background:var(--card);border-radius:7px;font-size:17px;color:var(--violet);
+}
+.product-footer .order-arrow:hover{background:var(--paper)}
+.product-footer .order-arrow:disabled{background:transparent;opacity:.35}
+.product-footer .drag-grip:focus-visible,.product-footer .order-arrow:focus-visible{outline-offset:1px}
+[data-theme="dark"] .product{box-shadow:0 4px 16px #08050c35}
+[data-theme="dark"] .product-footer{background:#201625}
+[data-theme="dark"] .product-disclosures .toggle,[data-theme="dark"] .product-disclosures .history-toggle,
+[data-theme="dark"] .product-disclosures .comments-toggle{background:transparent;border-color:transparent;color:var(--violet)}
+[data-theme="dark"] .product-disclosures button:hover,[data-theme="dark"] .product-disclosures button[aria-expanded="true"]{
+  background:#302238;border-color:#594260;color:#f1d4e4
+}
+[data-theme="dark"] .product-footer .order-arrow{background:#302238}
+[data-theme="dark"] .product-footer .order-arrow:disabled{background:transparent}
+[data-theme="dark"] .product-footer .reorder-bar{background:transparent}
+@media(max-width:850px){
+  .product-top{grid-template-columns:95px minmax(0,1fr) minmax(150px,195px);column-gap:15px;padding:15px}
+  .price-area{padding-left:15px}
+  .price-area .best-price{font-size:24px}
+  .product-footer{padding:8px 15px}
+}
+@media(max-width:620px){
+  .product-top,.product-top.no-actions{
+    grid-template-columns:82px minmax(0,1fr);grid-template-rows:auto;
+    grid-template-areas:"picture info" "price price" "actions actions";
+    padding:13px;gap:12px;
+  }
+  .product-top.no-actions{grid-template-areas:"picture info" "price price"}
+  .product-info{align-self:center}
+  .product-info h3{font-size:19px}
+  .price-area{
+    border-left:0;border-top:1px solid var(--line);padding:11px 0 0;
+    display:flex;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:7px;
+  }
+  .price-area .product-add-offer{width:auto;min-height:37px;max-width:100%;font-size:12px}
+  .price-area .best-price{font-size:23px}
+  .price-area .stale-summary-chip{flex-basis:100%}
+  .product-controls{justify-content:flex-start;gap:3px}
+  .product-controls .button{font-size:12px;min-height:32px;padding:6px 8px}
+  .product-footer{padding:7px 12px;gap:7px}
+  .product-disclosures{gap:3px}
+  .product-disclosures .toggle,.product-disclosures .history-toggle,.product-disclosures .comments-toggle{font-size:12px;min-height:33px;padding:6px 7px;gap:6px}
+  .product-footer .reorder-bar{margin-left:auto}
+}
+@media(max-width:350px){
+  .product-top,.product-top.no-actions{grid-template-columns:70px minmax(0,1fr)}
+  .catalog-toolbar .view-tabs .tab{padding-inline:6px}
+  .product-disclosures .toggle,.product-disclosures .history-toggle,.product-disclosures .comments-toggle{padding-inline:5px}
+}
+
+/* На стартовом экране примечание находится в спокойном нижнем колонтитуле. */
+body.auth-screen{min-height:100dvh;display:flex;flex-direction:column}
+.auth-screen main.shell{margin:0 auto;flex:1;display:grid;align-content:center}
+.auth-screen .welcome{margin:clamp(22px,6vh,60px) 0}
+.auth-screen .footer{margin:0 auto;text-align:center;padding:15px 0 24px;font-size:12px;line-height:1.5}
+
+/* Для дробной цены с отдельными стрелками оставляем больше места в строке ссылки. */
+@media(min-width:571px){.offer-editor-row{grid-template-columns:minmax(0,1fr) minmax(152px, .75fr) auto}}
+@media(max-width:570px){.offer-editor-row{grid-template-columns:minmax(0,1fr) auto}}
