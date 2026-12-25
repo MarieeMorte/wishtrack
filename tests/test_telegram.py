@@ -86,7 +86,11 @@ def test_new_account_single_use_browser_bound_and_stable_id(client):
     next_request=start(client);complete_bot(client,next_request,changed_sender)
     assert finish(client,next_request).json()["user"]["username"]==username
     assert client.get("/api/products").json()[0]["name"]=="Моя книга"
-    assert client.post("/api/auth/password",json={"password":"a-new-password-123"}).status_code==204
+    # Установка первого пароля тоже требует отдельного подтверждения в Telegram.
+    assert client.post("/api/auth/password",json={"password":"a-new-password-123"}).status_code==409
+    password_request=start(client,"password")
+    complete_bot(client,password_request)
+    assert client.post("/api/auth/telegram/finish",json={"id":password_request["id"],"password":"a-new-password-123"}).status_code==200
     assert client.post("/api/auth/password",json={"password":"a-second-password"}).status_code==409
     client.post("/api/auth/logout")
     assert client.post("/api/auth/login",json={"username":username,"password":"a-new-password-123"}).status_code==200
@@ -217,3 +221,69 @@ def test_telegram_account_can_change_profile_without_losing_identity(client):
     assert result.status_code==200
     assert result.json()["user"]["username"]=="new_alias"
     assert result.json()["user"]["display_name"]=="Новое имя"
+
+
+
+def test_change_password_requires_link_confirmation_same_session_and_revokes_old_sessions(client):
+    assert client.post("/api/auth/register",json=ACCOUNT).status_code==201
+    assert client.post("/api/auth/telegram/start",json={"mode":"password"}).status_code==409
+    req=start(client,"link");complete_bot(client,req);assert finish(client,req).status_code==200
+    item=client.post("/api/products",json={"name":"Сохраняем данные"}).json()
+    other_session=TestClient(client.app,headers=HEADERS)
+    assert other_session.post("/api/auth/login",json=ACCOUNT).status_code==200
+    req=start(client,"password")
+    payload={"id":req["id"],"password":"my-new-password-456"}
+    url="/api/auth/telegram/finish"
+    assert client.post(url,json=payload).status_code==409
+    with Session(client.app.state.engine) as db:
+        assert bind_telegram_sender(db,req["id"],OTHER) is None
+        assert bind_telegram_sender(db,req["id"],SENDER)["mode"]=="password"
+        assert not confirm_telegram_sender(db,req["id"],OTHER,True)
+        assert confirm_telegram_sender(db,req["id"],SENDER,True)
+    with TestClient(client.app,headers=HEADERS) as foreign:
+        assert foreign.post(url,json=payload).status_code==404
+    assert finish(client,req).status_code==400
+    assert client.post(url,json={**payload,"password":"short"}).status_code==422
+    old_cookie=client.cookies.get("wishtrack_session")
+    response=client.post(url,json=payload)
+    assert response.status_code==200,response.text
+    assert response.json()["has_password"]
+    assert client.cookies.get("wishtrack_session")!=old_cookie
+    assert client.get("/api/products").json()[0]["id"]==item["id"]
+    assert other_session.get("/api/auth/me").json()["user"] is None
+    assert client.post(url,json=payload).status_code==404
+    assert client.get("/api/auth/me").json()["telegram_linked"]
+    assert client.post("/api/auth/logout").status_code==204
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==401
+    assert client.post("/api/auth/login",json={**ACCOUNT,"password":payload["password"]}).status_code==200
+
+
+def test_password_request_cannot_be_reused_after_session_change_or_cancellation(client):
+    assert client.post("/api/auth/register",json=ACCOUNT).status_code==201
+    req=start(client,"link");complete_bot(client,req);assert finish(client,req).status_code==200
+    req=start(client,"password");complete_bot(client,req)
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==200
+    assert client.post("/api/auth/telegram/finish",json={"id":req["id"],"password":"not-applied-123"}).status_code==403
+    req=start(client,"password")
+    with Session(client.app.state.engine) as db:
+        assert bind_telegram_sender(db,req["id"],SENDER)
+        assert confirm_telegram_sender(db,req["id"],SENDER,False)
+    assert client.post("/api/auth/telegram/finish",json={"id":req["id"],"password":"not-applied-123"}).status_code==409
+    assert client.post("/api/auth/telegram/cancel",json={"id":req["id"]}).status_code==204
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==200
+
+
+def test_password_request_bot_explicit_action(client):
+    assert client.post("/api/auth/register",json=ACCOUNT).status_code==201
+    req=start(client,"link");complete_bot(client,req);assert finish(client,req).status_code==200
+    req=start(client,"password")
+    bot=FakeBot();chat={"id":SENDER["id"],"type":"private"}
+    handle_update(client.app.state.engine,bot,{"message":{"from":SENDER,"chat":chat,"text":"/start wt_"+req["id"]}})
+    assert "изменить пароль" in bot.sent[0][1]
+    callback=bot.sent[0][2][0][0]["callback_data"]
+    handle_update(client.app.state.engine,bot,{"callback_query":{"id":"password","from":SENDER,
+        "message":{"chat":chat,"message_id":1},"data":callback}})
+    assert bot.answers[-1]==("password","Подтверждено")
+    assert client.post("/api/auth/telegram/finish",json={"id":req["id"],"password":"new-bot-password-123"}).status_code==200

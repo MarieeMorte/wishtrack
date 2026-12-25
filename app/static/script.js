@@ -2,7 +2,7 @@
 "use strict";
 
 // Проверяем согласованность разметки и скрипта ДО обращения к элементам.
-const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "deferred-tab", "deferred-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
+const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "find-users-suggestions", "find-users-status", "find-users-options", "find-users-all", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "deferred-tab", "deferred-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
 const refreshParameter = "_wt_refresh";
 const recoveryAttempt = new URL(location.href).searchParams.has(refreshParameter);
 const revision = document.querySelector('meta[name="wishtrack-ui"]')?.content
@@ -1113,11 +1113,12 @@ function syncSubscriptionButtons(){
   for(const name of ["subscribe-list","subscribe-detail"]){
     const control=$(name);
     control.hidden=!show||(name==="subscribe-list"?!!detailId:!detailId);
-    control.textContent=subscribed?"Отписаться":"＋ Подписаться";
+    control.textContent=subscribed?"Убрать из сохранённых":"Сохранить вишлист";
     control.className="button subscription-toggle "+(name==="subscribe-detail"?"detail-subscribe ":"")+
       (subscribed?(name==="subscribe-detail"?"outline":"nav-button"):"gold");
-    control.setAttribute("aria-label",subscribed?"Отписаться от вишлиста":"Подписаться на вишлист");
-    control.title=subscribed?"Убрать вишлист из подписок":"Сохранить вишлист в своих подписках";
+    control.setAttribute("aria-label",subscribed?"Убрать вишлист из сохранённых":"Сохранить вишлист");
+    control.title=subscribed?"Убрать вишлист из сохранённых":"Добавить в сохранённые вишлисты";
+    control.setAttribute("aria-pressed",String(subscribed));
   }
 }
 async function toggleSubscription(event){
@@ -1223,7 +1224,10 @@ function authForm(register) {
   const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
   repeat.input.autocomplete="new-password";
   const nodes=[username.wrapper,...(register?[name.wrapper]:[]),pass.wrapper,...(register?[repeat.wrapper]:[])];
-  if(telegramEnabled && !setupRequired)nodes.push(button("Telegram",()=>{dialog.close();return startTelegram("login");},"telegram-button auth-telegram"));
+  if(telegramEnabled && !setupRequired){
+    nodes.push(button("Telegram",()=>{dialog.close();return startTelegram("login");},"telegram-button auth-telegram"));
+    if(!register)nodes.push(el("p","upload-help","Забыли пароль? Войдите через привязанный Telegram и установите новый пароль в настройках."));
+  }
   beginForm(register?"Создать аккаунт":"Вход",nodes,async()=>{
     if(register && pass.input.value!==repeat.input.value)throw new UserFacingError("Пароли не совпадают");
     await api("/auth/"+(register?"register":"login"),"POST",{username:username.input.value,password:pass.input.value,...(register?{display_name:name.input.value}:{})});
@@ -1237,7 +1241,8 @@ function showPanel(title,nodes,telegramStyle=false) {
   $("panel-content").replaceChildren(...nodes);
   if(!panelDialog.open)panelDialog.showModal();
 }
-$("close-panel").addEventListener("click",()=>panelDialog.close());
+$("close-panel").addEventListener("click",()=>{if(!telegramFlow?.submitting)panelDialog.close();});
+panelDialog.addEventListener("cancel",event=>{if(telegramFlow?.submitting)event.preventDefault();});
 function stopTelegramTimers(flow){
   clearTimeout(flow.timer);
   clearInterval(flow.clock);
@@ -1248,13 +1253,15 @@ panelDialog.addEventListener("close",()=>{
   if(!flow)return;
   telegramFlow=null;
   stopTelegramTimers(flow);
+  flow.clearPassword?.();
   if(flow.id && !flow.finished)api("/auth/telegram/cancel","POST",{id:flow.id}).catch(()=>{});
 });
 async function startTelegram(mode){
   if(telegramFlow)return;
-  const flow={id:null,timer:null,clock:null,deadline:0,finished:false,ended:false};
+  const flow={id:null,timer:null,clock:null,deadline:0,finished:false,ended:false,submitting:false};
   telegramFlow=flow;
-  const title=mode==="link"?"Привязать Telegram":"Вход через Telegram";
+  const passwordMode=mode==="password";
+  const title=passwordMode?(hasPassword?"Изменить пароль":"Установить пароль"):mode==="link"?"Привязать Telegram":"Вход через Telegram";
   const progress=el("p","telegram-status","Создаём одноразовый запрос…");
   progress.setAttribute("role","status");
   showPanel(title,[progress],true);
@@ -1267,11 +1274,19 @@ async function startTelegram(mode){
     code.append(el("span","","Код проверки"),el("strong","",req.code));
     const explanation=el("p","","Открой бота, нажми «Start» или «Запустить», сравни код и подтверди запрос в Telegram. Затем вернись сюда.");
     const linkHint=el("p","upload-help","Уже есть аккаунт? Сначала войди по паролю и привяжи Telegram в настройках, чтобы сохранить свой вишлист.");
-    linkHint.hidden=mode==="link";
+    linkHint.hidden=mode!=="login";
     const link=el("a","button telegram-button telegram-link","Открыть Telegram");
     link.href=req.bot_url;link.target="_blank";link.rel="noopener noreferrer";
     const identity=el("div","telegram-identity");
     identity.hidden=true;
+    const passwordForm=el("form","telegram-password-form");
+    passwordForm.hidden=true;passwordForm.autocomplete="on";passwordForm.noValidate=true;
+    const pass=field({label:"Новый пароль (от 10 символов)",name:"new-password",type:"password",required:true,maxLength:128});
+    const repeat=field({label:"Повторите пароль",name:"confirm-password",type:"password",required:true,maxLength:128});
+    pass.input.minLength=10;pass.input.autocomplete=repeat.input.autocomplete="new-password";
+    const passwordHelp=el("p","upload-help","Логин: @"+(user?.username||"")+". После сохранения другие сеансы завершатся.");
+    if(passwordMode)passwordForm.append(passwordHelp,pass.wrapper,repeat.wrapper);
+    flow.clearPassword=()=>{pass.input.value="";repeat.input.value="";};
     const countdown=el("div","telegram-countdown");
     const time=el("strong","telegram-time");
     time.setAttribute("role","timer");
@@ -1286,6 +1301,8 @@ async function startTelegram(mode){
       link.hidden=true;
       finish.hidden=true;
       identity.hidden=true;
+      passwordForm.hidden=true;
+      flow.clearPassword();
     }
     function tick(){
       if(!active()||flow.ended)return;
@@ -1294,18 +1311,39 @@ async function startTelegram(mode){
       if(time.textContent!==formatted)time.textContent=formatted;
       if(seconds===0)endFlow("Время истекло. Закрой окно и начни заново.");
     }
-    const finish=button(mode==="link"?"Привязать аккаунт":"Продолжить вход",async()=>{
+    const finish=button(passwordMode?"Сохранить пароль":mode==="link"?"Привязать аккаунт":"Продолжить вход",async()=>{
+      if(flow.ended||flow.submitting)return;
+      if(passwordMode){
+        if(pass.input.value.length<10){progress.textContent="Пароль должен содержать не менее 10 символов.";pass.input.focus();return;}
+        if(pass.input.value!==repeat.input.value){progress.textContent="Пароли не совпадают.";repeat.input.focus();return;}
+      }
+      flow.submitting=true;$("close-panel").disabled=true;
       try{
-        finish.disabled=true;
-        const result=await api("/auth/telegram/finish","POST",{id:flow.id});
+        const body={id:flow.id};
+        if(passwordMode)body.password=pass.input.value;
+        await api("/auth/telegram/finish","POST",body);
         if(!active())return;
-        flow.finished=true;stopTelegramTimers(flow);
-        reloadCurrentPage();
-      }catch(error){if(active()&&!flow.ended){progress.textContent=userMessage(error);finish.disabled=false;}}
+        flow.finished=true;stopTelegramTimers(flow);flow.clearPassword();
+        if(passwordMode){
+          hasPassword=true;
+          telegramFlow=null;
+          showPanel("Пароль сохранён",[el("p","","Теперь можно входить с логином @"+user.username+" и новым паролем."),button("Готово",()=>{panelDialog.close();},"gold")]);
+        }else reloadCurrentPage();
+      }catch(error){if(active()&&!flow.ended)progress.textContent=userMessage(error);}
+      finally{flow.submitting=false;$("close-panel").disabled=false;}
     },"telegram-button");
     finish.hidden=true;
+    passwordForm.addEventListener("submit",event=>{event.preventDefault();if(!finish.hidden&&!finish.disabled)finish.click();});
+    if(passwordMode){
+      passwordForm.append(finish);
+      passwordForm.addEventListener("keydown",event=>{
+        if(event.key==="Enter"&&event.target.matches("input")&&!event.isComposing){
+          event.preventDefault();if(!finish.disabled&&!finish.hidden)finish.click();
+        }
+      });
+    }
     progress.textContent="Ожидаем подтверждение…";
-    $("panel-content").replaceChildren(explanation,linkHint,code,link,countdown,progress,identity,finish);
+    $("panel-content").replaceChildren(explanation,linkHint,code,link,countdown,progress,identity,passwordMode?passwordForm:finish);
     flow.deadline=performance.now()+req.expires_in*1000;
     tick();
     if(!flow.ended)flow.clock=setInterval(tick,1000);
@@ -1323,10 +1361,11 @@ async function startTelegram(mode){
           if(flow.ended)return;
         }
         if(result.status==="confirmed"){
-          progress.textContent="Telegram подтвердил запрос. Проверь аккаунт и продолжи.";
+          progress.textContent=passwordMode?"Telegram подтвердил запрос. Введите новый пароль.":"Telegram подтвердил запрос. Проверь аккаунт и продолжи.";
           identity.hidden=false;
           identity.replaceChildren(el("strong","",result.name||"Telegram"),el("span","",result.handle?"@"+result.handle:""));
           finish.hidden=false;
+          if(passwordMode){passwordForm.hidden=false;pass.input.focus();}
         }else if(result.status==="cancelled"){
           endFlow("Запрос отменён в Telegram. Закрой окно и попробуй снова.");
         }else if(result.expires_in<=0){
@@ -1338,16 +1377,6 @@ async function startTelegram(mode){
     }
     await poll();
   }catch(error){if(active()){stopTelegramTimers(flow);progress.textContent=userMessage(error);}}
-}
-function firstPasswordForm(){
-  dialog.close();
-  const pass=field({label:"Новый пароль (от 10 символов)",type:"password",required:true,maxLength:128});
-  const repeat=field({label:"Повторите пароль",type:"password",required:true,maxLength:128});
-  pass.input.minLength=10;pass.input.autocomplete=repeat.input.autocomplete="new-password";
-  beginForm("Установить пароль",[el("p","upload-help","После установки можно будет входить по логину @"+user.username+" и паролю, даже без Telegram."),pass.wrapper,repeat.wrapper],async()=>{
-    if(pass.input.value!==repeat.input.value)throw new UserFacingError("Пароли не совпадают");
-    await api("/auth/password","POST",{password:pass.input.value});hasPassword=true;
-  },null,"Сохранить",true);
 }
 function privacyUi(){
   const labels={public:"Публичный",authenticated:"Только авторизованные посетители",private:"Только я"};
@@ -1371,7 +1400,7 @@ function profileForm(){
   photo.node.classList.add("avatar-editor");
   beginForm("Редактировать профиль",[photo.node,name.wrapper,username.wrapper,bio.wrapper,birthday.wrapper,birthdayLabel,
     el("p","upload-help","Год рождения виден только тебе. Аватар, описание и опубликованный день рождения доступны тем, кто может видеть твой вишлист."),
-    el("p","upload-help","При смене логина изменится ссылка на вишлист; ссылки на отдельные желания и подписки сохранятся.")
+    el("p","upload-help","При смене логина изменится ссылка на вишлист; ссылки на отдельные желания и сохранённые вишлисты не пропадут.")
   ],async()=>{
     const oldUsername=user.username;
     const avatar=await photo.value();
@@ -1405,13 +1434,15 @@ function settingsForm() {
   const accessBlock=el("section","telegram-settings access-settings");
   accessBlock.append(el("h3","","Доступ к вишлисту"),visibilityLabel,label);
   const nodes=[profileBlock,accessBlock];
-  if(telegramEnabled || telegramLinked){
-    const block=el("section","telegram-settings");
-    block.append(el("h3","","Telegram"),el("p","upload-help",telegramLinked?"Telegram привязан. Теперь можно входить через бота.":"Привяжи Telegram к этому аккаунту, чтобы сохранить свой вишлист и входить без пароля."));
-    if(telegramEnabled&&!telegramLinked)block.append(button("Привязать Telegram",()=>{dialog.close();return startTelegram("link");},"telegram-button"));
-    if(!hasPassword)block.append(button("Установить пароль",firstPasswordForm,"outline"));
-    nodes.push(block);
-  }
+  const security=el("section","telegram-settings");
+  security.append(el("h3","","Вход и безопасность"),
+    el("p","upload-help",hasPassword?"Пароль установлен.":"Пароль не установлен. Сейчас вход доступен через Telegram."),
+    el("p","upload-help",telegramLinked?"Telegram привязан.":telegramEnabled?"Привяжите Telegram для восстановления доступа и смены пароля.":"Telegram не настроен."));
+  if(telegramEnabled){
+    if(telegramLinked)security.append(button(hasPassword?"Изменить пароль":"Установить пароль",()=>{dialog.close();return startTelegram("password");},"outline"));
+    else security.append(button("Привязать Telegram",()=>{dialog.close();return startTelegram("link");},"telegram-button"));
+  }else if(telegramLinked)security.append(el("p","upload-help","Для смены пароля нужно запустить Telegram-бота и настроить подключение."));
+  nodes.push(security);
   const danger=el("section","account-danger");
   danger.append(el("h3","","Удаление аккаунта"),el("p","upload-help","Все желания, архив и данные аккаунта будут удалены без возможности восстановления."),
                 button("Удалить аккаунт",deleteAccountForm,"outline danger"));
@@ -1481,9 +1512,9 @@ async function subscriptionsPanel(){
       link.href="/u/"+encodeURIComponent(entry.username);
       info.append(link,el("p","activity-detail","@"+entry.username));
     }else{
-      info.append(el("strong","","Вишлист недоступен"),el("p","upload-help","Доступ закрыт. Подписка от "+dateTime(entry.created_at)+"."));
+      info.append(el("strong","","Вишлист недоступен"),el("p","upload-help","Доступ закрыт. Сохранено "+dateTime(entry.created_at)+"."));
     }
-    const remove=button("Отписаться",async()=>{
+    const remove=button("Убрать",async()=>{
       error.hidden=true;
       try{
         await api("/subscriptions/"+entry.id,"DELETE");
@@ -1493,8 +1524,8 @@ async function subscriptionsPanel(){
     },"outline");
     item.append(info,remove);list.append(item);
   }
-  if(!rows.length)list.append(el("p","","Пока нет подписок."),el("p","upload-help","Найди друга или открой его вишлист по ссылке и нажми «Подписаться»."),button("Найти пользователей",userSearchPanel,"outline"));
-  showPanel("Мои подписки",[error,list]);
+  if(!rows.length)list.append(el("p","","Пока нет сохранённых вишлистов."),el("p","upload-help","Найди друга или открой его вишлист по ссылке и нажми «Сохранить вишлист»."),button("Найти пользователей",userSearchPanel,"outline"));
+  showPanel("Сохранённые вишлисты",[error,list]);
 }
 async function reservationsPanel(){
   const rows=await api("/reservations"),list=el("div","activity-list");
@@ -1558,6 +1589,70 @@ function userSearchPanel(initialQuery=""){
   query.input.focus();
   if(initialQuery.trim())void search();
 }
+function wirePeopleSuggestions(){
+  const formNode=$("find-users-form"),input=$("find-users-query");
+  const box=$("find-users-suggestions"),list=$("find-users-options");
+  const status=$("find-users-status"),all=$("find-users-all");
+  let serial=0,timer=null,items=[],selected=-1;
+  const query=()=>input.value.trim();
+  function select(index){
+    selected=index;
+    items.forEach((item,i)=>item.setAttribute("aria-selected",String(i===index)));
+    if(index>=0&&items[index]){
+      input.setAttribute("aria-activedescendant",items[index].id);
+      items[index].scrollIntoView({block:"nearest"});
+    }else input.removeAttribute("aria-activedescendant");
+  }
+  function hide(){
+    ++serial;clearTimeout(timer);items=[];selected=-1;list.replaceChildren();
+    box.hidden=true;input.setAttribute("aria-expanded","false");input.removeAttribute("aria-activedescendant");
+  }
+  function open(){
+    box.hidden=false;input.setAttribute("aria-expanded","true");
+  }
+  function update(){
+    hide();
+    const value=query();
+    if(!value.replace(/^@/,"").trim()||document.activeElement!==input)return;
+    const id=serial;open();status.textContent="Поиск…";all.hidden=true;
+    timer=setTimeout(async()=>{
+      try{
+        const rows=await api("/users/search?"+new URLSearchParams({q:value,limit:"7"}));
+        if(id!==serial||document.activeElement!==input||query()!==value||!ensureActivePage())return;
+        status.textContent=rows.length?"":"Пользователи не найдены.";
+        status.hidden=rows.length>0;
+        const visible=rows.slice(0,6);
+        for(const [i,entry] of visible.entries()){
+          const link=el("a","people-suggestion");
+          link.href="/u/"+encodeURIComponent(entry.username);
+          link.id="people-option-"+i;link.setAttribute("role","option");link.setAttribute("aria-selected","false");link.tabIndex=-1;
+          const info=el("span","people-suggestion-info");
+          info.append(el("strong","",entry.display_name),el("small","","@"+entry.username));
+          link.append(avatarPicture(entry),info);list.append(link);items.push(link);
+        }
+        all.hidden=rows.length<=6;
+      }catch(error){if(id===serial){status.hidden=false;status.textContent=userMessage(error);all.hidden=true;}}
+    },180);
+    status.hidden=false;
+  }
+  input.addEventListener("input",update);
+  input.addEventListener("focus",update);
+  input.addEventListener("keydown",event=>{
+    if(event.isComposing)return;
+    if(event.key==="Escape"&&!box.hidden){event.preventDefault();hide();}
+    else if(event.key==="ArrowDown"&&items.length){event.preventDefault();select((selected+1)%items.length);}
+    else if(event.key==="ArrowUp"&&items.length){event.preventDefault();select(selected<=0?items.length-1:selected-1);}
+    else if(event.key==="Enter"&&!box.hidden&&selected>=0&&items[selected]){event.preventDefault();location.href=items[selected].href;}
+  });
+  formNode.addEventListener("focusout",event=>{if(!formNode.contains(event.relatedTarget))hide();});
+  document.addEventListener("pointerdown",event=>{if(!formNode.contains(event.target))hide();});
+  // Не теряем фокус поля до клика по ссылке подсказки.
+  list.addEventListener("pointerdown",event=>{if(event.target.closest("a"))event.preventDefault();});
+  formNode.addEventListener("submit",event=>{
+    event.preventDefault();hide();
+    if(ensureActivePage())userSearchPanel(input.value);
+  });
+}
 function syncAccountProfile(){
   const control=$("account-name");control.hidden=!user;
   control.replaceChildren();
@@ -1618,16 +1713,12 @@ function wireAccount(){
   if(telegramEnabled&&!setupRequired)$("welcome-login").className="button nav-button";
   for(const id of ["tg-nav","tg-welcome"])$(id).addEventListener("click",()=>startTelegram("login"));
   $("logout-btn").hidden=!user;$("my-list-link").hidden=!user;$("reservations-btn").hidden=!user;$("subscriptions-btn").hidden=!user;
-  $("subscriptions-btn").addEventListener("click",async()=>{try{await subscriptionsPanel();}catch(error){showPanel("Мои подписки",[el("p","form-error",userMessage(error))]);}});
+  $("subscriptions-btn").addEventListener("click",async()=>{try{await subscriptionsPanel();}catch(error){showPanel("Сохранённые вишлисты",[el("p","form-error",userMessage(error))]);}});
   for(const id of ["subscribe-list","subscribe-detail"])$(id).addEventListener("click",toggleSubscription);
   $("reservations-btn").addEventListener("click",async()=>{try{await reservationsPanel();}catch(error){notify(userMessage(error));}});
   syncAccountProfile();
   $("account-name").addEventListener("click",profileForm);
-  $("find-users-form").addEventListener("submit",event=>{
-    event.preventDefault();
-    if(!ensureActivePage())return;
-    userSearchPanel($("find-users-query").value);
-  });
+  wirePeopleSuggestions();
   for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
   for(const id of ["register-btn","welcome-register"])$(id).addEventListener("click",()=>authForm(true));
   $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(userMessage(error));}});

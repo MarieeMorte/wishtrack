@@ -1080,6 +1080,9 @@ def test_frontend_cache_and_dom_contract(client):
     tag, attrs = parser.elements["find-users-query"]
     assert tag == "input" and attrs["type"] == "search" and attrs["autocomplete"] == "off"
     assert attrs["maxlength"] == "80"
+    assert attrs["role"] == "combobox" and attrs["aria-controls"] == "find-users-options"
+    assert parser.elements["find-users-options"][1]["role"] == "listbox"
+    assert "nav-button" in parser.elements["my-list-link"][1]["class"].split()
     tag, attrs = parser.elements["find-users-btn"]
     assert tag == "button" and attrs["type"] == "submit" and attrs["aria-label"]
     for filename in ("script.js", "style.css"):

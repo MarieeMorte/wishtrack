@@ -731,3 +731,36 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 .stat-bar-row>span{overflow-wrap:anywhere;min-width:0}
 @media(max-width:850px){.product-top{grid-template-columns:92px minmax(0,1fr) auto}}
 @media(max-width:570px){.product-top{grid-template-columns:78px minmax(0,1fr)}}
+
+/* Сохранённые вишлисты и поиск — одинаковые элементы шапки на всех страницах. */
+#my-list-link{text-decoration:none}
+#subscriptions-btn{white-space:nowrap}
+.topbar{position:relative;z-index:5}
+.people-suggestions{
+  position:absolute;top:calc(100% + 8px);left:0;width:max(100%,290px);
+  max-width:min(360px,calc(100vw - 26px));max-height: min(390px,60vh);overflow:auto;
+  padding:6px;border:1px solid var(--line);border-radius:12px;
+  background:var(--card);color:var(--ink);box-shadow:0 12px 30px #170e2840;
+  z-index:20;text-align:left;
+}
+.people-suggestion-status{padding:9px 10px;color:var(--muted);font-size:13px;font-weight:500}
+.people-suggestion{
+  display:flex;align-items:center;gap:10px;padding:8px 10px;
+  border-radius:8px;text-decoration:none;color:var(--ink);font-weight:500;
+}
+.people-suggestion:hover,.people-suggestion[aria-selected="true"]{background:var(--paper)}
+.people-suggestion .profile-avatar{width:34px;height:34px;font-size:12px;flex-shrink:0}
+.people-suggestion-info{min-width:0;display:grid;gap:1px}
+.people-suggestion-info strong,.people-suggestion-info small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.people-suggestion-info strong{font-size:13px;font-weight:700}
+.people-suggestion-info small{font-size:12px;color:var(--muted)}
+.people-all-results{display:block;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:transparent;color:var(--ink);font-size:13px;padding:10px;font-weight:650}
+.people-all-results:hover{background:var(--paper)}
+.telegram-password-form{display:grid;gap:12px}
+.telegram-password-form label{display:grid;gap:6px;font-size:14px;font-weight:650}
+.telegram-password-form .telegram-button{margin-top:4px;width:100%}
+@media(min-width:1350px){
+  .signed-in .account-nav .people-search{flex-basis:220px;width:220px;min-width:180px}
+  .signed-in .account-nav .button{padding-inline:13px}
+}
+@media(max-width:760px){.people-suggestions{width:100%;max-width:100%}}

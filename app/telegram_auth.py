@@ -16,8 +16,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .auth import COOKIE, current_user, legacy_ids, require_user, start_session, token_hash, user_output
-from .models import TelegramChallenge, TelegramIdentity, User, utc_now
+from .auth import COOKIE, hash_password, current_user, legacy_ids, require_user, start_session, token_hash, user_output
+from .models import LoginSession, TelegramChallenge, TelegramIdentity, User, utc_now
 from .schemas import aware
 
 BROWSER_COOKIE = "wishtrack_telegram"
@@ -28,7 +28,7 @@ REQUEST_RE = re.compile(r"[A-Za-z0-9_-]{32}\Z")
 
 
 class TelegramStartInput(BaseModel):
-    mode: Literal["login", "link"] = "login"
+    mode: Literal["login", "link", "password"] = "login"
 
 
 class TelegramRequestInput(BaseModel):
@@ -37,6 +37,10 @@ class TelegramRequestInput(BaseModel):
 
 class SetPasswordInput(BaseModel):
     password: str = Field(min_length=10, max_length=128)
+
+
+class TelegramFinishInput(TelegramRequestInput):
+    password: str | None = Field(default=None, min_length=10, max_length=128)
 
 
 def bot_username():
@@ -58,7 +62,7 @@ def active_challenge(session, request_id, lock=False):
         return None
     query = select(TelegramChallenge).where(TelegramChallenge.id == request_id)
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update().execution_options(populate_existing=True)
     challenge = session.scalar(query)
     if not challenge or aware(challenge.expires_at) <= utc_now():
         return None
@@ -80,10 +84,13 @@ def begin_challenge(session: Session, request: Request, response: Response, mode
         raise HTTPException(503, "Вход через Telegram ещё не настроен")
     viewer = current_user(request, session)
     link_hash = None
-    if mode == "link":
+    if mode in ("link", "password"):
         viewer = require_user(request, session)
-        if account_telegram(session, viewer):
+        identity = account_telegram(session, viewer)
+        if mode == "link" and identity:
             raise HTTPException(409, "Telegram уже привязан к этому аккаунту")
+        if mode == "password" and not identity:
+            raise HTTPException(409, "Сначала привяжите Telegram в настройках аккаунта")
         link_hash = token_hash(request.cookies[COOKIE])
     elif viewer:
         raise HTTPException(409, "Сначала выйдите из аккаунта или используйте привязку в настройках")
@@ -97,7 +104,7 @@ def begin_challenge(session: Session, request: Request, response: Response, mode
     challenge = TelegramChallenge(
         id=secrets.token_urlsafe(24), browser_hash=token_hash(browser_secret),
         verification_code=f"{secrets.randbelow(1_000_000):06d}", mode=mode,
-        link_user_id=viewer.id if mode == "link" else None,
+        link_user_id=viewer.id if mode in ("link", "password") else None,
         link_session_hash=link_hash, expires_at=utc_now()+timedelta(seconds=TTL_SECONDS),
     )
     session.add(challenge)
@@ -114,12 +121,12 @@ def browser_challenge(session, request, request_id, lock=False):
     if not challenge or not secret or len(secret)>128 or not hmac.compare_digest(challenge.browser_hash,token_hash(secret)):
         raise HTTPException(404, "Запрос недействителен или истёк. Создайте новый запрос.")
     viewer = current_user(request, session)
-    if challenge.mode == "link":
+    if challenge.mode in ("link", "password"):
         cookie = request.cookies.get(COOKIE,"")
         if not viewer or viewer.id != challenge.link_user_id or not hmac.compare_digest(
             challenge.link_session_hash or "", token_hash(cookie)
         ):
-            raise HTTPException(403,"Для привязки используйте тот же аккаунт и сеанс")
+            raise HTTPException(403,"Используйте тот же аккаунт и сеанс")
     elif viewer:
         raise HTTPException(409,"В этом браузере уже выполнен вход")
     return challenge
@@ -153,12 +160,41 @@ def new_telegram_user(session, challenge):
     return user
 
 
-def finish_challenge(session, request, response, request_id):
+def finish_challenge(session, request, response, request_id, password=None):
+    challenge = browser_challenge(session,request,request_id)
+    if challenge.mode == "password":
+        # Сначала блокируем пользователя, затем запрос: тот же порядок, что
+        # при удалении аккаунта. Повторно проверяем сеанс после ожидания блокировки.
+        user = session.scalar(select(User).where(User.id == challenge.link_user_id)
+                              .with_for_update().execution_options(populate_existing=True))
+        if not user:
+            raise HTTPException(401, "Войдите в аккаунт")
+        cookie = request.cookies.get(COOKIE, "")
+        valid_session = session.scalar(select(LoginSession.token_hash).where(
+            LoginSession.token_hash == token_hash(cookie),
+            LoginSession.user_id == user.id, LoginSession.expires_at > utc_now()))
+        if not valid_session:
+            raise HTTPException(403, "Сеанс изменился. Создайте новый запрос.")
     challenge = browser_challenge(session,request,request_id,lock=True)
     if challenge.status != "confirmed" or challenge.telegram_id is None:
         raise HTTPException(409,"Сначала подтвердите запрос в Telegram")
     identity = session.get(TelegramIdentity,challenge.telegram_id)
     mode = challenge.mode
+    if mode == "password":
+        if not identity or identity.user_id != user.id:
+            raise HTTPException(403, "Подтвердите запрос в привязанном Telegram")
+        if password is None:
+            raise HTTPException(400, "Введите новый пароль")
+        user.password_hash = hash_password(password)
+        # Отзываем все старые сеансы, выдаём новый текущему браузеру.
+        # Запрос и смена пароля записываются атомарно вместе с новой сессией.
+        session.delete(challenge)
+        session.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
+        start_session(request,response,session,user)
+        clear_browser_cookie(response)
+        return {"user":user_output(user),"linked":True,"has_password":True}
+    if password is not None:
+        raise HTTPException(400,"Для смены пароля создайте отдельный запрос")
     try:
         if mode=="link":
             user = require_user(request,session)
@@ -206,6 +242,10 @@ def bind_telegram_sender(session,request_id,sender):
     if not parsed or not challenge or challenge.status!="pending":
         return None
     telegram_id,name,handle = parsed
+    if challenge.mode == "password":
+        identity = session.get(TelegramIdentity,telegram_id)
+        if not identity or identity.user_id != challenge.link_user_id:
+            return None
     if challenge.telegram_id is not None and challenge.telegram_id != telegram_id:
         return None
     challenge.telegram_id=telegram_id
@@ -223,6 +263,10 @@ def confirm_telegram_sender(session,request_id,sender,approved):
     challenge = active_challenge(session,request_id,lock=True)
     if not parsed or not challenge or challenge.telegram_id != parsed[0]:
         return False
+    if challenge.mode == "password":
+        identity = session.get(TelegramIdentity,parsed[0])
+        if not identity or identity.user_id != challenge.link_user_id:
+            return False
     if challenge.status=="pending":
         challenge.status = "confirmed" if approved else "cancelled"
         session.commit()

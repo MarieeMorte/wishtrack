@@ -58,7 +58,7 @@ def handle_update(engine,api,update):
         text=message.get("text") or ""
         parts=text.split(maxsplit=1)
         if not parts or parts[0].split("@")[0]!="/start" or len(parts)!=2 or not parts[1].startswith("wt_"):
-            api.send(chat_id,"Чтобы войти или привязать аккаунт, открой WishTrack и выбери вход через Telegram.")
+            api.send(chat_id,"Для входа, привязки аккаунта или смены пароля начни действие на сайте WishTrack.")
             return
         request_id=parts[1][3:]
         with Session(engine) as session:
@@ -66,7 +66,7 @@ def handle_update(engine,api,update):
         if not result:
             api.send(chat_id,"Запрос недействителен, уже использован или истёк. Создай новый запрос в WishTrack.")
             return
-        action="Привязать Telegram к аккаунту WishTrack" if result["mode"]=="link" else "Войти в WishTrack"
+        action={"link":"Привязать Telegram к аккаунту WishTrack", "password":"Установить или изменить пароль WishTrack", "login":"Войти в WishTrack"}[result["mode"]]
         api.send(chat_id,
                  f"{action}\n\nКод проверки: {result['code']}\nСравни его с кодом на странице WishTrack. "
                  "Подтверждай запрос только если ты сама его создала. Не отправляй код и ссылку другим людям.",
@@ -95,7 +95,7 @@ def handle_update(engine,api,update):
                  reply_markup={"inline_keyboard":[]})
     except (BotAPIError,KeyError):
         pass
-    api.send(sender["id"],"Готово! Вернись на страницу WishTrack и заверши вход или привязку." if approved else "Запрос отменён.")
+    api.send(sender["id"],"Готово! Вернись на страницу WishTrack и заверши действие." if approved else "Запрос отменён.")
 
 
 def main():

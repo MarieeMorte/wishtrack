@@ -14,11 +14,16 @@
     <a class="brand" href="/">Wish<span>Track</span><span class="star" aria-hidden="true">✦</span></a>
     <nav id="account-nav" class="account-nav" aria-label="Аккаунт" hidden>
       <form id="find-users-form" class="people-search" role="search" aria-label="Поиск пользователей" autocomplete="off">
-        <input id="find-users-query" type="search" name="wishtrack_header_people_query" maxlength="80" autocomplete="off" spellcheck="false" autocapitalize="off" aria-label="Имя или логин пользователя" placeholder="Найти пользователей">
+        <input id="find-users-query" type="search" name="wishtrack_header_people_query" maxlength="80" autocomplete="off" spellcheck="false" autocapitalize="off" aria-label="Имя или логин пользователя" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="find-users-options" placeholder="Найти пользователей">
         <button id="find-users-btn" class="people-search-submit" type="submit" aria-label="Найти пользователей" title="Найти пользователей"><span class="search-lens" aria-hidden="true"></span></button>
+        <div id="find-users-suggestions" class="people-suggestions" hidden>
+          <p id="find-users-status" class="people-suggestion-status" role="status"></p>
+          <div id="find-users-options" role="listbox" aria-label="Найденные пользователи"></div>
+          <button id="find-users-all" type="submit" class="people-all-results" hidden>Все результаты →</button>
+        </div>
       </form>
-      <a id="my-list-link" class="nav-link" href="/" hidden>Мой вишлист</a>
-      <button id="subscriptions-btn" class="button nav-button" type="button" hidden>Мои подписки</button>
+      <a id="my-list-link" class="button nav-button" href="/" hidden>Мой вишлист</a>
+      <button id="subscriptions-btn" class="button nav-button" type="button" title="Сохранённые вишлисты" hidden>Сохранённые</button>
       <button id="reservations-btn" class="button nav-button" type="button" hidden>Мои резервы</button>
       <button id="account-name" class="button nav-button account-profile" type="button" aria-label="Редактировать профиль" hidden></button>
       <button id="tg-nav" class="button telegram-button" type="button" hidden>Telegram</button>
@@ -62,7 +67,7 @@
           <small id="priced-caption">По лучшим указанным ценам</small>
         </div>
         <button id="add-product" class="button gold">＋ Добавить товар</button>
-        <button id="subscribe-list" class="button gold subscription-toggle" type="button" hidden>＋ Подписаться</button>
+        <button id="subscribe-list" class="button gold subscription-toggle" type="button" hidden>Сохранить вишлист</button>
       </div>
     </section>
     <nav class="owner-tools" id="owner-tools" hidden aria-label="Управление вишлистом">
@@ -95,7 +100,7 @@
           </div>
         </details>
       </div>
-      <div class="shared-header" id="shared-header" hidden><a class="button outline" id="back-to-list" href="/">← Ко всем желаниям</a><h2>Желание</h2><button id="subscribe-detail" class="button gold subscription-toggle detail-subscribe" type="button" hidden>＋ Подписаться</button></div>
+      <div class="shared-header" id="shared-header" hidden><a class="button outline" id="back-to-list" href="/">← Ко всем желаниям</a><h2>Желание</h2><button id="subscribe-detail" class="button gold subscription-toggle detail-subscribe" type="button" hidden>Сохранить вишлист</button></div>
       <div id="notice" role="alert" hidden></div>
       <div id="products" aria-live="polite"></div>
     </section>

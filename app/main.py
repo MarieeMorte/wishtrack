@@ -31,7 +31,7 @@ from .auth import (AuthLimiter, current_user, require_user, start_session, end_s
                    output_product, is_owner, is_archived, record_activity, user_output,
                    hash_password, verify_password, SAFE_METHODS, clear_session_cookie, can_view_wishlist, wishlist_visibility, avatar_url)
 from .backup import owned_products, export_list, MAX_BACKUP
-from .telegram_auth import (TelegramStartInput, TelegramRequestInput, SetPasswordInput,
+from .telegram_auth import (TelegramStartInput, TelegramRequestInput, TelegramFinishInput, SetPasswordInput,
                             bot_username, account_telegram, NO_PASSWORD, begin_challenge,
                             challenge_status, cancel_challenge, finish_challenge, clear_browser_cookie)
 
@@ -149,7 +149,7 @@ def create_app(database_url=None):
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.7.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.8.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
@@ -236,7 +236,7 @@ def create_app(database_url=None):
     @app.post("/api/auth/login")
     def login(data: LoginInput, request: Request, response: Response, session: Session = Depends(get_session)):
         limiter.check(request)
-        user = session.scalar(select(User).where(User.username == data.username.strip().lower()))
+        user = session.scalar(select(User).where(User.username == data.username.strip().lower()).with_for_update())
         has_password = user and user.password_hash != NO_PASSWORD
         valid = verify_password(data.password, user.password_hash if has_password else dummy_hash)
         if not has_password or not valid:
@@ -258,21 +258,17 @@ def create_app(database_url=None):
         return challenge_status(session,request,data.id)
 
     @app.post("/api/auth/telegram/finish")
-    def telegram_finish(data: TelegramRequestInput, request: Request, response: Response, session: Session = Depends(get_session)):
-        return finish_challenge(session,request,response,data.id)
+    def telegram_finish(data: TelegramFinishInput, request: Request, response: Response, session: Session = Depends(get_session)):
+        return finish_challenge(session,request,response,data.id,data.password)
 
     @app.post("/api/auth/telegram/cancel",status_code=204)
     def telegram_cancel(data: TelegramRequestInput, request: Request, response: Response, session: Session = Depends(get_session)):
         cancel_challenge(session,request,response,data.id)
 
-    @app.post("/api/auth/password",status_code=204)
+    @app.post("/api/auth/password",status_code=204,include_in_schema=False)
     def set_first_password(data: SetPasswordInput, request: Request, session: Session = Depends(get_session)):
-        viewer = require_user(request,session)
-        user = session.scalar(select(User).where(User.id==viewer.id).with_for_update())
-        if user.password_hash!=NO_PASSWORD or not account_telegram(session,user):
-            raise HTTPException(409,"Пароль уже установлен; изменение существующего пароля пока не поддерживается")
-        user.password_hash=hash_password(data.password)
-        session.commit()
+        require_user(request,session)
+        raise HTTPException(409,"Установите или измените пароль в настройках с подтверждением через Telegram")
 
     @app.delete("/api/auth/account", status_code=204)
     def delete_account(data: DeleteAccountInput, request: Request, response: Response,
@@ -411,7 +407,7 @@ def create_app(database_url=None):
         viewer = require_user(request, session)
         owner = resolve_owner(session, viewer, username)
         if is_owner(owner, viewer):
-            raise HTTPException(409, "Нельзя подписаться на собственный вишлист")
+            raise HTTPException(409, "Нельзя добавить собственный вишлист в сохранённые")
         follower_id, owner_id = viewer.id, owner.id
         existing = find_subscription(session, follower_id, owner_id)
         if existing:
@@ -431,7 +427,7 @@ def create_app(database_url=None):
                 if owner and viewer and can_view_wishlist(owner, viewer):
                     response.status_code = 200
                     return subscription_output(existing, owner, viewer)
-            raise HTTPException(409, "Не удалось подписаться. Обнови страницу и попробуй снова.") from None
+            raise HTTPException(409, "Не удалось сохранить вишлист. Обнови страницу и попробуй снова.") from None
         return subscription_output(subscription, owner, viewer)
 
     @app.delete("/api/subscriptions/{subscription_id}", status_code=204)
@@ -440,7 +436,7 @@ def create_app(database_url=None):
         result = session.execute(delete(WishlistSubscription).where(
             WishlistSubscription.id == subscription_id, WishlistSubscription.follower_id == viewer.id))
         if not result.rowcount:
-            raise HTTPException(404, "Подписка не найдена")
+            raise HTTPException(404, "Сохранённый вишлист не найден")
         session.commit()
 
     @app.put("/api/settings", response_model=UserOutput)
