@@ -618,6 +618,9 @@ function archiveForm(product) {
   beginForm("Желание исполнено!", [
     el("p","archive-help","«" + product.name + "» переместится в раздел «Исполнено». В любой момент можно вернуть его в вишлист или удалить."),
     price.wrapper,
+    el("p","upload-help",product.min_price!==null
+      ?"Если оставить поле пустым, будет учтена лучшая цена из карточки: "+money(product.min_price)+"."
+      :"Если оставить поле пустым, стоимость не будет учтена, поскольку в карточке нет цен."),
   ], async () => {
     await api("/products/" + product.id + "/archive","POST",{completed_price:price.input.value === "" ? null : price.input.value});
   }, null, "В исполненные");
@@ -910,7 +913,7 @@ function renderProduct(product) {
   if (product.description) info.append(el("p", "description", product.description));
   if (archived) {
     info.append(el("p","archived-meta",(product.archive_kind==="deferred"?"В архиве с ":"Исполнено: ")+new Date(product.archived_at).toLocaleDateString("ru-RU")+
-      (product.completed_price!==null?" · Покупка: "+money(product.completed_price):"")));
+      (product.completed_price!==null?" · Стоимость: "+money(product.completed_price):"")));
   }
   const controls = el("div", "product-controls");
   const addOffer=product.can_edit_offers?button("＋ Предложение",()=>offerForm(product),"product-add-offer "+(product.can_manage?"action-primary":"action-secondary")):null;
@@ -1223,7 +1226,7 @@ async function load() {
       const [products,summary,currentProfile]=await Promise.all([api("/products?"+ownerQuery(filtersQuery())),api("/summary?"+ownerQuery()),
         profileUsername?api("/profile/"+encodeURIComponent(profileUsername)):Promise.resolve(user)]);
       if(id!==loadId||!ensureActivePage())return;
-      // Новые/восстановленные позиции в ручном режиме закрепляем в конце,
+      // Новые позиции без ранга в ручном режиме закрепляем в конце,
       // чтобы даже после удаления старых товаров их порядок сохранился.
       if(ownsList&&view==="active"&&activeSort==="manual"&&products.some(p=>p.manual_position===null)){
         await api("/products/order/freeze","POST",{sort:"manual",only_if_unordered:true});
@@ -1646,7 +1649,7 @@ async function statsPanel() {
   grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("Стоимость желаний",money(stats.total_price)),metric("Подарено на сумму",money(stats.spent)));
   const progress=el("section","stat-progress"),track=el("div","stat-track"),fill=el("div","stat-fill");
   fill.style.width=stats.completion_percent+"%";track.append(fill);
-  progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
+  progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Стоимость учтена у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
   const known=["Ozon","Wildberries","Яндекс Маркет"];
   const shops=known.map(name=>[name,stats.shops[name]||0]);
   shops.push(["Другой магазин",Object.entries(stats.shops).filter(([name])=>!known.includes(name)).reduce((sum,[,count])=>sum+count,0)]);

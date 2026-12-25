@@ -23,7 +23,7 @@ from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
     ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, marketplace_label, link_key, offer_output,
-    product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, OrderFreezeInput, ProfileOutput, SubscriptionOutput, ProfileEditInput, UserSearchOutput,
+    product_output, best_offer_price, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, OrderFreezeInput, ProfileOutput, SubscriptionOutput, ProfileEditInput, UserSearchOutput,
 )
 
 from .auth import (AuthLimiter, current_user, require_user, start_session, end_session,
@@ -793,15 +793,21 @@ def create_app(database_url=None):
 
     @app.post("/api/products/{product_id}/archive", response_model=ProductOutput)
     def archive_product(request: Request, product_id: int, data: ArchiveInput, session: Session = Depends(get_session)):
-        product = locked_product(session,product_id)
         viewer = require_user(request,session)
+        session.scalar(select(User.id).where(User.id == viewer.id).with_for_update(key_share=True))
+        product = locked_product(session,product_id)
         owner = access_product(session,product,viewer,"owner")
         preferences = preferences_for(product)
         if preferences.archived_at is None:
             preferences.archived_at = utc_now()
             preferences.archive_kind = data.kind
             product.manual_order = None
-            preferences.completed_price = data.completed_price if data.kind == "completed" else None
+            preferences.completed_price = None
+            if data.kind == "completed":
+                # Сохраняем цену на момент исполнения. Явная стоимость, в том числе
+                # нулевая, имеет приоритет; иначе берём лучшую известную цену.
+                preferences.completed_price = (data.completed_price if data.completed_price is not None
+                                               else best_offer_price(product.offers))
             reservation = session.get(Reservation,product.id)
             if reservation: session.delete(reservation)
             record_activity(session,owner,viewer,"archived" if data.kind == "completed" else "deferred",product.name, f"Стоимость покупки: {preferences.completed_price} ₽" if preferences.completed_price is not None else "")
@@ -811,14 +817,23 @@ def create_app(database_url=None):
 
     @app.post("/api/products/{product_id}/restore", response_model=ProductOutput)
     def restore_product(request: Request, product_id: int, session: Session = Depends(get_session)):
-        product = locked_product(session,product_id)
         viewer = require_user(request,session)
+        # Та же блокировка владельца, что при сохранении ручного порядка.
+        # Повторный запрос восстановления уже активного желания не переставляет его.
+        session.scalar(select(User.id).where(User.id == viewer.id).with_for_update(key_share=True))
+        product = locked_product(session,product_id)
         owner = access_product(session,product,viewer,"owner")
-        preferences = preferences_for(product)
-        preferences.archived_at = None
-        preferences.archive_kind = None
-        preferences.completed_price = None
-        record_activity(session,owner,viewer,"restored",product.name)
+        if is_archived(product):
+            others = {p.id: p for p in owned_products(session,owner)
+                      if p.id != product.id and not is_archived(p)}
+            ids = [p.id for p in sorted_products([product_output(p) for p in others.values()], "manual")]
+            preferences = preferences_for(product)
+            preferences.archived_at = None
+            preferences.archive_kind = None
+            preferences.completed_price = None
+            # Весь остальной список сохраняет относительный порядок.
+            persist_order({product.id: product, **others}, [product.id, *ids])
+            record_activity(session,owner,viewer,"restored",product.name)
         session.commit()
         session.refresh(product)
         return output_product(session,product,owner,viewer)

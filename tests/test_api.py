@@ -711,8 +711,8 @@ def test_manual_order_ownership_and_export(client):
     assert client.post(f"/api/products/{ids[0]}/archive",json={}).status_code==200
     assert list_ids(client)==[ids[2],ids[1],later]
     assert client.post(f"/api/products/{ids[0]}/restore").status_code==200
-    # Восстановленный товар не меняет порядок остальных ранее отсортированных товаров.
-    assert list_ids(client)==[ids[2],ids[1],ids[0],later]
+    # Восстановленный товар первый; относительный порядок остальных сохранён.
+    assert list_ids(client)==[ids[0],ids[2],ids[1],later]
     assert client.put(endpoint,json={"product_ids":[later,ids[0],ids[1],ids[2]]}).status_code==204
     backup=client.get("/api/export").json()
     assert [p["name"] for p in backup["products"]]==["Дельта","Альфа","Бета","Гамма"]
@@ -1281,3 +1281,78 @@ def test_freeze_keeps_visible_filtered_order(client):
     assert other.post(path, json={"sort":"price_desc","visible_ids":[c,a]}).status_code == 204
     assert [p["id"] for p in other.get("/api/products?sort=manual").json()] == [unrelated]
     assert ids() == [c,b,a]
+
+    
+
+def test_restore_from_both_archives_prepends_and_preserves_manual_order(client):
+    a,b,c,d = [product(client, name) for name in ("А","Б","В","Г")]
+    offer(client,a,"https://ozon.ru/item/a",300)
+    offer(client,b,"https://ozon.ru/item/b",100)
+    offer(client,c,"https://ozon.ru/item/c",200)
+    order_path="/api/products/order"
+    assert client.put(order_path,json={"product_ids":[b,d,a,c]}).status_code==204
+    assert client.post(f"/api/products/{d}/archive",json={"kind":"deferred"}).status_code==200
+    assert client.post(f"/api/products/{a}/archive",json={"kind":"completed"}).status_code==200
+    later=product(client,"Новое, без ранга")
+    def ids(sort="manual"):
+        return [p["id"] for p in client.get("/api/products",params={"sort":sort}).json()]
+    assert ids()==[b,c,later]
+    result=client.post(f"/api/products/{d}/restore")
+    assert result.status_code==200 and result.json()["manual_position"]==0
+    assert ids()==[d,b,c,later]
+    result=client.post(f"/api/products/{a}/restore")
+    assert result.status_code==200 and result.json()["manual_position"]==0
+    assert ids()==[a,d,b,c,later]
+    # Повторный запрос на уже активное желание ничего не переставляет.
+    assert client.post(f"/api/products/{b}/restore").status_code==200
+    assert ids()==[a,d,b,c,later]
+    assert client.post(order_path+"/freeze",json={"sort":"price_asc","only_if_unordered":True}).status_code==204
+    assert ids()==[a,d,b,c,later]
+    assert ids("price_asc")[:3]==[b,c,a]
+    assert client.get("/api/products?status=archived").json()==[]
+    assert client.get("/api/products?status=deferred").json()==[]
+
+
+def test_completed_value_uses_best_price_only_if_not_given(client):
+    from app.models import ProductPreferences
+    estimated, explicit, free, unknown, deferred, legacy = [
+        product(client,name) for name in ("Оценка","Точная цена","Бесплатно","Без цен","Отложено","Старое исполненное")]
+    offer(client, estimated, "https://ozon.ru/estimated_one", "399.90")
+    best=offer(client, estimated, "https://ozon.ru/estimated_two", "284.15")
+    client.post(f"/api/products/{estimated}/offers",json={"url":"https://ozon.ru/estimated_unknown"}).raise_for_status()
+    offer(client, explicit, "https://ozon.ru/explicit", "800")
+    offer(client, free, "https://ozon.ru/free", "250")
+    offer(client, deferred, "https://ozon.ru/deferred", "99")
+    offer(client, legacy, "https://ozon.ru/legacy", "15.40")
+    client.post(f"/api/products/{unknown}/offers",json={"url":"https://ozon.ru/unknown"}).raise_for_status()
+    def complete(pid,body):
+        response=client.post(f"/api/products/{pid}/archive",json=body)
+        assert response.status_code==200,response.text
+        return response.json()["completed_price"]
+    assert complete(estimated,{"completed_price":None})=="284.15"
+    assert complete(explicit,{"completed_price":"700.45"})=="700.45"
+    assert complete(free,{"completed_price":0})=="0.00"
+    assert complete(unknown,{}) is None
+    assert complete(deferred,{"kind":"deferred"}) is None
+    assert complete(legacy,{})=="15.40"
+    # Запись старой версии: стоимость покупки не была указана.
+    with Session(client.app.state.engine) as session:
+        estimated_preferences=session.get(ProductPreferences,estimated)
+        assert str(estimated_preferences.completed_price)=="284.15"
+        session.get(ProductPreferences,legacy).completed_price=None
+        session.commit()
+    assert client.get(f"/api/products/{legacy}").json()["completed_price"]=="15.40"
+    stats=client.get("/api/stats").json()
+    assert stats["completed"]==5 and stats["known_purchases"]==4
+    assert stats["deferred"]==1 and stats["spent"]=="1000.00"
+    exported={p["name"]:p for p in client.get("/api/export").json()["products"]}
+    assert exported["Старое исполненное"]["completed_price"]=="15.40"
+    assert exported["Отложено"]["completed_price"] is None
+    with Session(client.app.state.engine) as session:
+        assert session.get(ProductPreferences,legacy).completed_price is None
+    assert client.post(f"/api/products/{estimated}/restore").json()["completed_price"] is None
+    assert client.get("/api/stats").json()["spent"]=="715.85"
+    client.put(f"/api/offers/{best['id']}",json={"url":best["url"],"price":"280.25"}).raise_for_status()
+    assert complete(estimated,{})=="280.25"
+    assert complete(estimated,{"completed_price":"100"})=="280.25"
+    assert client.get("/api/stats").json()["spent"]=="996.10"

@@ -139,19 +139,35 @@ def offer_output(offer):
     )
 
 
+def best_offer_price(offers):
+    return min((offer.price for offer in offers if offer.price is not None), default=None)
+
+
+def completed_value(preferences, best_price):
+    """Цена исполненного желания: явная стоимость или оценка по лучшему предложению."""
+    if not preferences or not preferences.archived_at or preferences.archive_kind == "deferred":
+        return None
+    if preferences.completed_price is not None:
+        return preferences.completed_price
+    # Для уже исполненных желаний без сохранённой цены используем предложения,
+    # не переписывая существующие записи базы.
+    return best_price
+
+
 def product_output(product):
     offers = [offer_output(o) for o in product.offers]
     preferences = product.preferences
+    best_price = best_offer_price(offers)
     return ProductOutput(
         id=product.id, name=product.name, description=product.description,
         created_at=aware(product.created_at), offers=offers,
-        min_price=min((o.price for o in offers if o.price is not None), default=None),
+        min_price=best_price,
         image_url=f"/api/products/{product.id}/image?v={product.image.revision}" if product.image else None,
         priority=preferences.priority if preferences else "normal",
         manual_position=product.manual_order.position if product.manual_order else None,
         archived_at=aware(preferences.archived_at) if preferences and preferences.archived_at else None,
         archive_kind=(preferences.archive_kind or "completed") if preferences and preferences.archived_at else None,
-        completed_price=preferences.completed_price if preferences else None,
+        completed_price=completed_value(preferences, best_price),
     )
 
 

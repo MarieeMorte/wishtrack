@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from .models import Product, ProductOwner, PricePoint
-from .schemas import ProductCreateInput, OfferInput, aware
+from .schemas import ProductCreateInput, OfferInput, aware, best_offer_price, completed_value
 
 MAX_BACKUP = 50 * 1024 * 1024
 
@@ -60,7 +60,7 @@ def export_list(session, user):
             priority=pref.priority if pref else "normal",
             archived_at=aware(pref.archived_at) if pref and pref.archived_at else None,
             archive_kind=(pref.archive_kind or "completed") if pref and pref.archived_at else None,
-            completed_price=pref.completed_price if pref else None,
+            completed_price=completed_value(pref, best_offer_price(p.offers)),
             image_data="data:image/webp;base64,"+b64encode(p.image.data).decode("ascii") if p.image else None,
             offers=[BackupOffer(id=o.id,url=o.url,price=o.price,updated_at=aware(o.updated_at)) for o in p.offers],
             history=[BackupPoint(offer_id=h.offer_id,url=h.url,price=h.price,recorded_at=aware(h.recorded_at),kind=h.kind) for h in points],
