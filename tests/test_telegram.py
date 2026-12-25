@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.main import create_app
 from app.models import TelegramChallenge, TelegramIdentity, User, utc_now
-from app.telegram_auth import bind_telegram_sender, confirm_telegram_sender, NO_PASSWORD, BROWSER_COOKIE
+from app.telegram_auth import bind_telegram_sender, confirm_telegram_sender, NO_PASSWORD, BROWSER_COOKIE, WrongTelegramAccount, WRONG_ACCOUNT_MESSAGE
 from app.telegram_bot import handle_update, BotAPI
 
 HEADERS={"X-WishTrack-Request":"1"}
@@ -122,14 +122,33 @@ def test_link_preserves_account_and_rejects_merging(client):
 
 def test_does_not_link_existing_username_implicitly(client):
     assert client.post("/api/auth/register",json=ACCOUNT).status_code==201
+    item=client.post("/api/products",json={"name":"Не передавать другому аккаунту"}).json()
     client.post("/api/auth/logout")
     data=start(client);complete_bot(client,data)
-    result=finish(client,data).json()
-    assert result["user"]["username"]!=ACCOUNT["username"]
+    state=client.post("/api/auth/telegram/status",json={"id":data["id"]}).json()
+    assert state["new_account"] and state["username_conflict"]
+    assert state["suggested_username"].startswith("dasha_")
+    url="/api/auth/telegram/finish"
+    response=client.post(url,json={"id":data["id"],"username":"DASHA"})
+    assert response.status_code==409 and "занят" in response.json()["detail"]
+    assert client.post("/api/auth/telegram/status",json={"id":data["id"]}).json()["status"]=="confirmed"
+    result=client.post(url,json={"id":data["id"],"username":"new_dasha"})
+    assert result.status_code==200,result.text
+    assert result.json()["user"]["username"]=="new_dasha"
+    assert client.get("/api/products").json()==[]
     with Session(client.app.state.engine) as session:
         old=session.scalar(select(User).where(User.username==ACCOUNT["username"]))
         identity=session.get(TelegramIdentity,SENDER["id"])
         assert identity.user_id!=old.id
+    client.post("/api/auth/logout")
+    data=start(client);complete_bot(client,data)
+    state=client.post("/api/auth/telegram/status",json={"id":data["id"]}).json()
+    assert not state["new_account"] and state["account_username"]=="new_dasha"
+    assert client.post(url,json={"id":data["id"],"username":"someone_else"}).status_code==409
+    assert finish(client,data).json()["user"]["username"]=="new_dasha"
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==200
+    assert client.get("/api/products").json()[0]["id"]==item["id"]
 
 
 def test_expired_cancelled_and_session_changes(client):
@@ -236,10 +255,24 @@ def test_change_password_requires_link_confirmation_same_session_and_revokes_old
     url="/api/auth/telegram/finish"
     assert client.post(url,json=payload).status_code==409
     with Session(client.app.state.engine) as db:
-        assert bind_telegram_sender(db,req["id"],OTHER) is None
+        with pytest.raises(WrongTelegramAccount):
+            bind_telegram_sender(db,req["id"],OTHER)
+        assert bind_telegram_sender(db,req["id"],SENDER) is None
+    status=client.post("/api/auth/telegram/status",json={"id":req["id"]}).json()
+    assert status["status"]=="wrong_user" and status["message"]==WRONG_ACCOUNT_MESSAGE
+    assert client.post(url,json=payload).status_code==403
+    assert other_session.get("/api/auth/me").json()["user"] is not None
+    req=start(client,"password")
+    with Session(client.app.state.engine) as db:
         assert bind_telegram_sender(db,req["id"],SENDER)["mode"]=="password"
-        assert not confirm_telegram_sender(db,req["id"],OTHER,True)
-        assert confirm_telegram_sender(db,req["id"],SENDER,True)
+        with pytest.raises(WrongTelegramAccount):
+            confirm_telegram_sender(db,req["id"],OTHER,True)
+        assert not confirm_telegram_sender(db,req["id"],SENDER,True)
+    assert client.post("/api/auth/telegram/status",json={"id":req["id"]}).json()["status"]=="wrong_user"
+    assert client.post(url,json={**payload,"id":req["id"]}).status_code==403
+    req=start(client,"password")
+    payload["id"]=req["id"]
+    complete_bot(client,req)
     with TestClient(client.app,headers=HEADERS) as foreign:
         assert foreign.post(url,json=payload).status_code==404
     assert finish(client,req).status_code==400
@@ -287,3 +320,40 @@ def test_password_request_bot_explicit_action(client):
         "message":{"chat":chat,"message_id":1},"data":callback}})
     assert bot.answers[-1]==("password","Подтверждено")
     assert client.post("/api/auth/telegram/finish",json={"id":req["id"],"password":"new-bot-password-123"}).status_code==200
+
+
+def test_wrong_password_telegram_account_has_visible_bot_and_browser_error(client):
+    assert client.post("/api/auth/register",json=ACCOUNT).status_code==201
+    req=start(client,"link");complete_bot(client,req);assert finish(client,req).status_code==200
+    bot=FakeBot()
+    req=start(client,"password")
+    # Даже если чужой Telegram имеет тот же username, он не подходит.
+    wrong={**OTHER,"username":SENDER["username"]}
+    chat={"id":wrong["id"],"type":"private"}
+    handle_update(client.app.state.engine,bot,{"message":{"from":wrong,"chat":chat,"text":"/start wt_"+req["id"]}})
+    assert bot.sent[-1]==(wrong["id"],WRONG_ACCOUNT_MESSAGE,None)
+    state=client.post("/api/auth/telegram/status",json={"id":req["id"]}).json()
+    assert state["status"]=="wrong_user" and state["message"]==WRONG_ACCOUNT_MESSAGE
+    assert "name" not in state and "handle" not in state
+    assert client.post("/api/auth/telegram/finish",json={"id":req["id"],"password":"not-applied-123"}).status_code==403
+    req=start(client,"password")
+    with Session(client.app.state.engine) as db:
+        assert bind_telegram_sender(db,req["id"],SENDER)
+    handle_update(client.app.state.engine,bot,{"callback_query":{"id":"foreign","from":wrong,
+        "message":{"chat":chat,"message_id":1},"data":"wt_ok:"+req["id"]}})
+    assert bot.answers[-1]==("foreign","Нужен привязанный Telegram-аккаунт")
+    assert bot.sent[-1]==(wrong["id"],WRONG_ACCOUNT_MESSAGE,None)
+    assert client.post("/api/auth/telegram/status",json={"id":req["id"]}).json()["status"]=="wrong_user"
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login",json=ACCOUNT).status_code==200
+
+
+def test_new_telegram_login_without_username_can_choose_login(client):
+    sender={**SENDER,"username":None}
+    req=start(client);complete_bot(client,req,sender)
+    state=client.post("/api/auth/telegram/status",json={"id":req["id"]}).json()
+    assert state["new_account"] and not state["username_conflict"]
+    assert state["suggested_username"].startswith("wish_")
+    response=client.post("/api/auth/telegram/finish",json={"id":req["id"],"username":"my_wishlist"})
+    assert response.status_code==200,response.text
+    assert response.json()["user"]["username"]=="my_wishlist"

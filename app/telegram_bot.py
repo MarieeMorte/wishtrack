@@ -6,7 +6,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from .database import Base, make_engine
-from .telegram_auth import bot_username, bind_telegram_sender, confirm_telegram_sender
+from .telegram_auth import bot_username, bind_telegram_sender, confirm_telegram_sender, WrongTelegramAccount
 
 
 class BotAPIError(Exception):
@@ -61,8 +61,12 @@ def handle_update(engine,api,update):
             api.send(chat_id,"Для входа, привязки аккаунта или смены пароля начни действие на сайте WishTrack.")
             return
         request_id=parts[1][3:]
-        with Session(engine) as session:
-            result=bind_telegram_sender(session,request_id,sender)
+        try:
+            with Session(engine) as session:
+                result=bind_telegram_sender(session,request_id,sender)
+        except WrongTelegramAccount as exc:
+            api.send(chat_id,str(exc))
+            return
         if not result:
             api.send(chat_id,"Запрос недействителен, уже использован или истёк. Создай новый запрос в WishTrack.")
             return
@@ -83,8 +87,13 @@ def handle_update(engine,api,update):
         api.answer(query["id"],"Недопустимый запрос")
         return
     approved=data.startswith("wt_ok:")
-    with Session(engine) as session:
-        ok=confirm_telegram_sender(session,data.split(":",1)[1],sender,approved)
+    try:
+        with Session(engine) as session:
+            ok=confirm_telegram_sender(session,data.split(":",1)[1],sender,approved)
+    except WrongTelegramAccount as exc:
+        api.answer(query["id"],"Нужен привязанный Telegram-аккаунт")
+        api.send(sender["id"],str(exc))
+        return
     if not ok:
         api.answer(query["id"],"Запрос истёк или уже обработан")
         return

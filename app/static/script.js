@@ -365,10 +365,11 @@ function renderProfile(){
   const target=$("hero-profile");
   target.replaceChildren();
   target.hidden=!!detailId||!profile;
+  $("hero").classList.toggle("visitor-hero",!ownsList&&!target.hidden);
   if(target.hidden)return;
   const details=el("div","hero-profile-text");
   const name=el("div","profile-name");
-  if(ownsList)name.append(el("strong","",profile.display_name));
+  name.append(el("strong","",profile.display_name));
   name.append(el("span","profile-handle","@"+profile.username));
   details.append(name);
   if(profile.bio)details.append(el("p","profile-bio",profile.bio));
@@ -956,11 +957,12 @@ function renderProduct(product) {
   const staleCount = product.offers.filter(o => o.is_stale).length;
   if (staleCount && !archived) priceArea.append(el("span","stale-summary-chip",staleCount + " " + plural(staleCount,["цена требует","цены требуют","цен требуют"]) + " проверки"));
   top.append(picture(product.image_url,product.name),info,priceArea);
-  if(controls.children.length)top.append(controls);else top.classList.add("no-actions");
+
   const footer=el("div","product-footer");
   const disclosures=el("div","product-disclosures");
   disclosures.append(toggle,historyToggle,commentsToggle);
   footer.append(disclosures);
+  if(controls.children.length)footer.append(controls);
   const panel = el("section","offers-panel");
   panel.id = "offers-" + product.id;
   panel.setAttribute("aria-label","Предложения: " + product.name);
@@ -1309,10 +1311,16 @@ function showPanel(title,nodes,telegramStyle=false) {
 }
 $("close-panel").addEventListener("click",()=>{if(!telegramFlow?.submitting)panelDialog.close();});
 panelDialog.addEventListener("cancel",event=>{if(telegramFlow?.submitting)event.preventDefault();});
+function closeTelegramRedirect(flow){
+  const popup=flow.redirectWindow;
+  flow.redirectWindow=null;
+  try{if(popup&&!popup.closed)popup.close();}catch{/* Браузер может разорвать связь между вкладками. */}
+}
 function stopTelegramTimers(flow){
   clearTimeout(flow.timer);
   clearInterval(flow.clock);
   flow.timer=null;flow.clock=null;
+  closeTelegramRedirect(flow);
 }
 panelDialog.addEventListener("close",()=>{
   const flow=telegramFlow;
@@ -1322,9 +1330,25 @@ panelDialog.addEventListener("close",()=>{
   flow.clearPassword?.();
   if(flow.id && !flow.finished)api("/auth/telegram/cancel","POST",{id:flow.id}).catch(()=>{});
 });
+function telegramField(options,id){
+  const result=field(options);
+  const group=el("div","telegram-field");
+  const error=el("p","telegram-field-error");
+  error.id=id;error.hidden=true;error.setAttribute("role","alert");
+  result.input.setAttribute("aria-describedby",id);
+  group.append(result.wrapper,error);
+  function show(message){
+    error.textContent=message;
+    error.hidden=!message;
+    if(message)result.input.setAttribute("aria-invalid","true");
+    else result.input.removeAttribute("aria-invalid");
+  }
+  result.input.addEventListener("input",()=>show(""));
+  return {...result,group,show};
+}
 async function startTelegram(mode){
   if(telegramFlow)return;
-  const flow={id:null,timer:null,clock:null,deadline:0,finished:false,ended:false,submitting:false};
+  const flow={id:null,timer:null,clock:null,deadline:0,finished:false,ended:false,submitting:false,redirectWindow:null};
   telegramFlow=flow;
   const passwordMode=mode==="password";
   const title=passwordMode?(hasPassword?"Изменить пароль":"Установить пароль"):mode==="link"?"Привязать Telegram":"Вход через Telegram";
@@ -1338,55 +1362,105 @@ async function startTelegram(mode){
     if(!active()){api("/auth/telegram/cancel","POST",{id:flow.id}).catch(()=>{});return;}
     const code=el("div","telegram-code");
     code.append(el("span","","Код проверки"),el("strong","",req.code));
-    const explanation=el("p","","Открой бота, нажми «Start» или «Запустить», сравни код и подтверди запрос в Telegram. Затем вернись сюда.");
-    const linkHint=el("p","upload-help","Уже есть аккаунт? Сначала войди по паролю и привяжи Telegram в настройках, чтобы сохранить свой вишлист.");
+    const explanation=el("p","",passwordMode
+      ?"Для установки или смены пароля подтвердите запрос именно в привязанном Telegram. Сравните код на сайте и в боте, затем вернитесь сюда."
+      :"Откройте бота, нажмите «Start» или «Запустить», сравните код и подтвердите запрос в Telegram. Затем вернитесь сюда.");
+    const linkHint=el("p","upload-help","Уже есть аккаунт? Сначала войдите по паролю и привяжите Telegram в настройках, чтобы сохранить свой вишлист.");
     linkHint.hidden=mode!=="login";
     const link=el("a","button telegram-button telegram-link","Открыть Telegram");
-    link.href=req.bot_url;link.target="_blank";link.rel="noopener noreferrer";
+    // tg:// открывает установленное приложение без отдельной страницы t.me.
+    const botUrl=new URL(req.bot_url);
+    link.href="tg://resolve?domain="+encodeURIComponent(botUrl.pathname.slice(1))+
+      "&start="+encodeURIComponent(botUrl.searchParams.get("start")||"");
+    const webLink=el("a","telegram-web-link","Не открылось? Перейти через веб-ссылку");
+    webLink.href=req.bot_url;webLink.target="_blank";webLink.rel="noopener noreferrer";
+    webLink.addEventListener("click",event=>{
+      if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+      // Открываем вкладку прямо из клика пользователя. Сохраняем только её
+      // дескриптор; внешней странице не даём доступ к исходной вкладке.
+      closeTelegramRedirect(flow);
+      let popup;
+      try{
+        popup=window.open("about:blank","_blank");
+        if(!popup)return;
+        popup.opener=null;
+        popup.location.replace(webLink.href);
+        flow.redirectWindow=popup;
+        event.preventDefault();
+      }catch{try{popup?.close();}catch{}}
+    });
     const identity=el("div","telegram-identity");
     identity.hidden=true;
     const passwordForm=el("form","telegram-password-form");
     passwordForm.hidden=true;passwordForm.autocomplete="on";passwordForm.noValidate=true;
-    const pass=field({label:"Новый пароль (от 10 символов)",name:"new-password",type:"password",required:true,maxLength:128});
-    const repeat=field({label:"Повторите пароль",name:"confirm-password",type:"password",required:true,maxLength:128});
+    const pass=telegramField({label:"Новый пароль (от 10 символов)",name:"new-password",type:"password",required:true,maxLength:128},"telegram-password-error");
+    const repeat=telegramField({label:"Повторите пароль",name:"confirm-password",type:"password",required:true,maxLength:128},"telegram-repeat-error");
     pass.input.minLength=10;pass.input.autocomplete=repeat.input.autocomplete="new-password";
+    pass.input.addEventListener("blur",()=>{if(pass.input.value&&pass.input.value.length<10)pass.show("Пароль должен содержать не менее 10 символов.");});
+    repeat.input.addEventListener("blur",()=>{if(repeat.input.value&&repeat.input.value!==pass.input.value)repeat.show("Пароли не совпадают.");});
     const passwordHelp=el("p","upload-help","Логин: @"+(user?.username||"")+". После сохранения другие сеансы завершатся.");
-    if(passwordMode)passwordForm.append(passwordHelp,pass.wrapper,repeat.wrapper);
-    flow.clearPassword=()=>{pass.input.value="";repeat.input.value="";};
+    if(passwordMode)passwordForm.append(passwordHelp,pass.group,repeat.group);
+    flow.clearPassword=()=>{pass.input.value="";repeat.input.value="";pass.show("");repeat.show("");};
+    const alias=telegramField({label:"Логин WishTrack",name:"username",required:true,maxLength:32},"telegram-username-error");
+    alias.input.autocomplete="username";
+    alias.input.pattern="[A-Za-z0-9_]{3,32}";
+    alias.input.autocapitalize="off";alias.input.spellcheck=false;
+    const aliasHelp=el("p","upload-help");
+    const aliasSection=el("div","telegram-alias-section");
+    aliasSection.hidden=true;aliasSection.append(aliasHelp,alias.group);
+    let newAccount=false;
     const countdown=el("div","telegram-countdown");
     const time=el("strong","telegram-time");
     time.setAttribute("role","timer");
     time.setAttribute("aria-label","Оставшееся время");
     time.setAttribute("aria-live","off");
     countdown.append(el("span","","Осталось времени"),time);
+    const retry=button("Создать новый запрос",async()=>{
+      if(!active())return;
+      telegramFlow=null;stopTelegramTimers(flow);
+      if(flow.id&&!flow.finished)await api("/auth/telegram/cancel","POST",{id:flow.id}).catch(()=>{});
+      if(!navigatingAway&&panelDialog.open&&!telegramFlow)await startTelegram(mode);
+    },"outline");
+    retry.hidden=true;
+    function hideVerification(){
+      explanation.hidden=true;linkHint.hidden=true;code.hidden=true;link.hidden=true;webLink.hidden=true;
+      closeTelegramRedirect(flow);
+    }
     function endFlow(message){
       flow.ended=true;
       stopTelegramTimers(flow);
       progress.textContent=message;
+      progress.classList.add("telegram-request-error");
       countdown.hidden=true;
-      link.hidden=true;
+      hideVerification();
       finish.hidden=true;
       identity.hidden=true;
       passwordForm.hidden=true;
+      aliasSection.hidden=true;
+      retry.hidden=false;
       flow.clearPassword();
     }
     function tick(){
-      if(!active()||flow.ended)return;
+      if(!active()||flow.ended||flow.submitting)return;
       const seconds=Math.max(0,Math.ceil((flow.deadline-performance.now())/1000));
       const formatted=String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0");
       if(time.textContent!==formatted)time.textContent=formatted;
-      if(seconds===0)endFlow("Время истекло. Закрой окно и начни заново.");
+      if(seconds===0)endFlow("Время истекло. Создайте новый запрос.");
     }
     const finish=button(passwordMode?"Сохранить пароль":mode==="link"?"Привязать аккаунт":"Продолжить вход",async()=>{
       if(flow.ended||flow.submitting)return;
       if(passwordMode){
-        if(pass.input.value.length<10){progress.textContent="Пароль должен содержать не менее 10 символов.";pass.input.focus();return;}
-        if(pass.input.value!==repeat.input.value){progress.textContent="Пароли не совпадают.";repeat.input.focus();return;}
+        if(pass.input.value.length<10){pass.show("Пароль должен содержать не менее 10 символов.");pass.input.focus();return;}
+        if(pass.input.value!==repeat.input.value){repeat.show("Пароли не совпадают.");repeat.input.focus();return;}
+      }
+      if(newAccount&&!/^[A-Za-z0-9_]{3,32}$/.test(alias.input.value.trim())){
+        alias.show("От 3 до 32 латинских букв, цифр или подчёркиваний.");alias.input.focus();return;
       }
       flow.submitting=true;$("close-panel").disabled=true;
       try{
         const body={id:flow.id};
         if(passwordMode)body.password=pass.input.value;
+        if(newAccount)body.username=alias.input.value.trim();
         await api("/auth/telegram/finish","POST",body);
         if(!active())return;
         flow.finished=true;stopTelegramTimers(flow);flow.clearPassword();
@@ -1395,9 +1469,17 @@ async function startTelegram(mode){
           telegramFlow=null;
           showPanel("Пароль сохранён",[el("p","","Теперь можно входить с логином @"+user.username+" и новым паролем."),button("Готово",()=>{panelDialog.close();},"gold")]);
         }else reloadCurrentPage();
-      }catch(error){if(active()&&!flow.ended)progress.textContent=userMessage(error);}
+      }catch(error){
+        if(active()&&!flow.ended){
+          if(error.status===403||error.status===404)endFlow(userMessage(error));
+          else if(newAccount&&error.status===409&&/логин.*занят/i.test(userMessage(error))){alias.show(userMessage(error));alias.input.focus();}
+          else if(newAccount&&error.status===422){alias.show(userMessage(error));alias.input.focus();}
+          else if(passwordMode&&error.status===422){pass.show(userMessage(error));pass.input.focus();}
+          else{progress.textContent=userMessage(error);progress.classList.add("telegram-request-error");}
+        }
+      }
       finally{flow.submitting=false;$("close-panel").disabled=false;}
-    },"telegram-button");
+    },"red telegram-finish");
     finish.hidden=true;
     passwordForm.addEventListener("submit",event=>{event.preventDefault();if(!finish.hidden&&!finish.disabled)finish.click();});
     if(passwordMode){
@@ -1408,8 +1490,11 @@ async function startTelegram(mode){
         }
       });
     }
+    alias.input.addEventListener("keydown",event=>{
+      if(event.key==="Enter"&&!event.isComposing){event.preventDefault();if(!finish.disabled&&!finish.hidden)finish.click();}
+    });
     progress.textContent="Ожидаем подтверждение…";
-    $("panel-content").replaceChildren(explanation,linkHint,code,link,countdown,progress,identity,passwordMode?passwordForm:finish);
+    $("panel-content").replaceChildren(explanation,linkHint,code,link,webLink,countdown,progress,identity,aliasSection,passwordMode?passwordForm:finish,retry);
     flow.deadline=performance.now()+req.expires_in*1000;
     tick();
     if(!flow.ended)flow.clock=setInterval(tick,1000);
@@ -1418,24 +1503,35 @@ async function startTelegram(mode){
       try{
         const result=await api("/auth/telegram/status","POST",{id:flow.id});
         if(!active()||flow.ended)return;
-        // Сервер определяет срок действия. Его ответ округлён вниз до секунд,
-        // поэтому не сбрасываем локальный отсчёт на каждом запросе.
+        if(result.status==="wrong_user"){endFlow(result.message||"Подтвердите запрос в привязанном Telegram.");return;}
+        if(result.status==="cancelled"){endFlow("Запрос отменён в Telegram. Создайте новый запрос.");return;}
         const remaining=Math.ceil((flow.deadline-performance.now())/1000);
         if(remaining-result.expires_in>2){
           flow.deadline=performance.now()+result.expires_in*1000;
           tick();
           if(flow.ended)return;
         }
+        if(result.expires_in<=0){endFlow("Время истекло. Создайте новый запрос.");return;}
         if(result.status==="confirmed"){
-          progress.textContent=passwordMode?"Telegram подтвердил запрос. Введите новый пароль.":"Telegram подтвердил запрос. Проверь аккаунт и продолжи.";
+          hideVerification();
+          newAccount=mode==="login"&&result.new_account===true;
+          progress.textContent=passwordMode?"Telegram подтвердил запрос. Введите новый пароль."
+            :newAccount?"Telegram подтвердил запрос. Выберите логин WishTrack."
+            :"Telegram подтвердил запрос. Проверьте аккаунт и продолжите.";
           identity.hidden=false;
           identity.replaceChildren(el("strong","",result.name||"Telegram"),el("span","",result.handle?"@"+result.handle:""));
+          if(result.account_username)identity.append(el("span","","Логин WishTrack: @"+result.account_username));
+          if(newAccount){
+            aliasSection.hidden=false;
+            aliasHelp.textContent=result.username_conflict
+              ?"Логин из Telegram уже занят в WishTrack. Предлагаем свободный вариант — его можно изменить."
+              :"Это ваш уникальный логин WishTrack. Он может отличаться от имени в Telegram.";
+            alias.input.value=result.suggested_username||"";
+            finish.textContent="Создать аккаунт";
+          }
           finish.hidden=false;
           if(passwordMode){passwordForm.hidden=false;pass.input.focus();}
-        }else if(result.status==="cancelled"){
-          endFlow("Запрос отменён в Telegram. Закрой окно и попробуй снова.");
-        }else if(result.expires_in<=0){
-          endFlow("Время истекло. Закрой окно и начни заново.");
+          else if(newAccount)alias.input.focus();
         }else{
           flow.timer=setTimeout(poll,1800);
         }
@@ -1505,7 +1601,9 @@ function settingsForm() {
     el("p","upload-help",hasPassword?"Пароль установлен.":"Пароль не установлен. Сейчас вход доступен через Telegram."),
     el("p","upload-help",telegramLinked?"Telegram привязан.":telegramEnabled?"Привяжите Telegram для восстановления доступа и смены пароля.":"Telegram не настроен."));
   if(telegramEnabled){
-    if(telegramLinked)security.append(button(hasPassword?"Изменить пароль":"Установить пароль",()=>{dialog.close();return startTelegram("password");},"outline"));
+    if(telegramLinked)security.append(
+      el("p","upload-help","Для установки или смены пароля понадобится подтверждение через привязанный Telegram."),
+      button(hasPassword?"Изменить пароль":"Установить пароль",()=>{dialog.close();return startTelegram("password");},"outline"));
     else security.append(button("Привязать Telegram",()=>{dialog.close();return startTelegram("link");},"telegram-button"));
   }else if(telegramLinked)security.append(el("p","upload-help","Для смены пароля нужно запустить Telegram-бота и настроить подключение."));
   nodes.push(security);
@@ -1846,7 +1944,8 @@ async function initialize(){
         finally{$("sort").disabled=false;}
       }
       privacyUi();syncSubscriptionButtons();renderProfile();
-      $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
+      $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист";
+      if(!ownsList)$("list-title").setAttribute("aria-label","Вишлист: "+profile.display_name);
       $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("deferred-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
       document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;
     }

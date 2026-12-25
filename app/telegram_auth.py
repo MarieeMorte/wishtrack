@@ -25,6 +25,12 @@ TTL_SECONDS = 300
 NO_PASSWORD = "telegram-only"
 HANDLE_RE = re.compile(r"[A-Za-z0-9_]{3,32}\Z")
 REQUEST_RE = re.compile(r"[A-Za-z0-9_-]{32}\Z")
+WRONG_ACCOUNT_MESSAGE = ("Этот Telegram-аккаунт не привязан к вашему аккаунту WishTrack. "
+                         "Переключитесь на привязанный Telegram и создайте новый запрос.")
+
+
+class WrongTelegramAccount(Exception):
+    """Терминальный отказ при попытке подтвердить смену пароля чужим ID."""
 
 
 class TelegramStartInput(BaseModel):
@@ -41,6 +47,7 @@ class SetPasswordInput(BaseModel):
 
 class TelegramFinishInput(TelegramRequestInput):
     password: str | None = Field(default=None, min_length=10, max_length=128)
+    username: str | None = Field(default=None, min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_]+$")
 
 
 def bot_username():
@@ -132,12 +139,42 @@ def browser_challenge(session, request, request_id, lock=False):
     return challenge
 
 
+def username_taken(session, username):
+    return session.scalar(select(User.id).where(User.username == username)) is not None
+
+
+def suggested_username(session, handle):
+    base = handle.lower() if handle and HANDLE_RE.fullmatch(handle) else None
+    if base and not username_taken(session, base):
+        return base
+    # Узнаваемый логин с независимым случайным суффиксом, не раскрывающим Telegram ID.
+    prefix = (base or "wish")[:25]
+    for _ in range(20):
+        candidate = prefix + "_" + secrets.token_hex(3)
+        if not username_taken(session, candidate):
+            return candidate
+    raise HTTPException(503, "Не удалось подобрать свободный логин. Попробуйте ещё раз.")
+
+
 def challenge_status(session, request, request_id):
     challenge = browser_challenge(session,request,request_id)
     result = {"status":challenge.status,
               "expires_in":max(0,int((aware(challenge.expires_at)-utc_now()).total_seconds()))}
+    if challenge.status == "wrong_user":
+        result["message"] = WRONG_ACCOUNT_MESSAGE
     if challenge.status=="confirmed":
         result.update(name=challenge.telegram_name,handle=challenge.telegram_handle)
+        if challenge.mode == "login":
+            identity = session.get(TelegramIdentity, challenge.telegram_id)
+            result["new_account"] = identity is None
+            if identity is None:
+                base = challenge.telegram_handle.lower() if challenge.telegram_handle else None
+                result["username_conflict"] = bool(base and username_taken(session, base))
+                result["suggested_username"] = suggested_username(session, challenge.telegram_handle)
+            else:
+                user = session.get(User, identity.user_id)
+                if user:
+                    result["account_username"] = user.username
     return result
 
 
@@ -148,11 +185,14 @@ def cancel_challenge(session, request, response, request_id):
     clear_browser_cookie(response)
 
 
-def new_telegram_user(session, challenge):
-    # Не связываем аккаунты по имени пользователя. Публичный alias независим от Telegram ID.
-    alias = challenge.telegram_handle.lower() if challenge.telegram_handle else None
-    if not alias or not HANDLE_RE.fullmatch(alias) or session.scalar(select(User.id).where(User.username==alias)):
-        alias = "wish_" + secrets.token_hex(6)
+def new_telegram_user(session, challenge, username=None):
+    # Никогда не связываем аккаунты по имени пользователя.
+    # Явно выбранный логин не подменяем молча, если его заняли до регистрации.
+    alias = username.lower() if username is not None else suggested_username(session, challenge.telegram_handle)
+    if not HANDLE_RE.fullmatch(alias):
+        raise HTTPException(422, "Логин: от 3 до 32 латинских букв, цифр или подчёркиваний.")
+    if username_taken(session, alias):
+        raise HTTPException(409, "Этот логин уже занят. Выберите другой.")
     user = User(username=alias,display_name=challenge.telegram_name or "Пользователь Telegram",
                 password_hash=NO_PASSWORD)
     session.add(user)
@@ -160,7 +200,7 @@ def new_telegram_user(session, challenge):
     return user
 
 
-def finish_challenge(session, request, response, request_id, password=None):
+def finish_challenge(session, request, response, request_id, password=None, username=None):
     challenge = browser_challenge(session,request,request_id)
     if challenge.mode == "password":
         # Сначала блокируем пользователя, затем запрос: тот же порядок, что
@@ -176,13 +216,17 @@ def finish_challenge(session, request, response, request_id, password=None):
         if not valid_session:
             raise HTTPException(403, "Сеанс изменился. Создайте новый запрос.")
     challenge = browser_challenge(session,request,request_id,lock=True)
+    if challenge.status == "wrong_user":
+        raise HTTPException(403, WRONG_ACCOUNT_MESSAGE)
     if challenge.status != "confirmed" or challenge.telegram_id is None:
         raise HTTPException(409,"Сначала подтвердите запрос в Telegram")
     identity = session.get(TelegramIdentity,challenge.telegram_id)
     mode = challenge.mode
+    if username is not None and (mode != "login" or identity is not None):
+        raise HTTPException(409, "Логин существующего аккаунта меняется только в настройках профиля.")
     if mode == "password":
         if not identity or identity.user_id != user.id:
-            raise HTTPException(403, "Подтвердите запрос в привязанном Telegram")
+            raise HTTPException(403, WRONG_ACCOUNT_MESSAGE)
         if password is None:
             raise HTTPException(400, "Введите новый пароль")
         user.password_hash = hash_password(password)
@@ -208,7 +252,7 @@ def finish_challenge(session, request, response, request_id, password=None):
         else:
             if legacy_ids(session):
                 raise HTTPException(409,"Регистрация временно недоступна")
-            user = new_telegram_user(session,challenge)
+            user = new_telegram_user(session,challenge,username)
             session.add(TelegramIdentity(telegram_id=challenge.telegram_id,user_id=user.id))
         # Списание одноразового запроса и запись новой сессии происходят в одной транзакции.
         session.delete(challenge)
@@ -218,6 +262,8 @@ def finish_challenge(session, request, response, request_id, password=None):
             session.commit()
     except IntegrityError:
         session.rollback()
+        if username is not None and username_taken(session, username.lower()):
+            raise HTTPException(409, "Этот логин уже занят. Выберите другой.") from None
         raise HTTPException(409,"Аккаунт уже связан или логин занят. Попробуйте новый запрос.") from None
     clear_browser_cookie(response)
     return {"user":user_output(user),"linked":True}
@@ -235,6 +281,17 @@ def telegram_sender(sender):
     return telegram_id,(name or "Пользователь Telegram")[:80],handle if HANDLE_RE.fullmatch(handle) else None
 
 
+def check_password_sender(session, challenge, telegram_id):
+    if challenge.mode != "password":
+        return
+    identity = session.get(TelegramIdentity, telegram_id)
+    if not identity or identity.user_id != challenge.link_user_id:
+        # Не сохраняем данные чужого аккаунта и не позволяем продолжить этот запрос.
+        challenge.status = "wrong_user"
+        session.commit()
+        raise WrongTelegramAccount(WRONG_ACCOUNT_MESSAGE)
+
+
 def bind_telegram_sender(session,request_id,sender):
     """Вызывается только локальным воркером после сообщения из личного чата."""
     parsed = telegram_sender(sender)
@@ -242,10 +299,7 @@ def bind_telegram_sender(session,request_id,sender):
     if not parsed or not challenge or challenge.status!="pending":
         return None
     telegram_id,name,handle = parsed
-    if challenge.mode == "password":
-        identity = session.get(TelegramIdentity,telegram_id)
-        if not identity or identity.user_id != challenge.link_user_id:
-            return None
+    check_password_sender(session,challenge,telegram_id)
     if challenge.telegram_id is not None and challenge.telegram_id != telegram_id:
         return None
     challenge.telegram_id=telegram_id
@@ -261,14 +315,11 @@ def confirm_telegram_sender(session,request_id,sender,approved):
     """Кнопка в Telegram должна быть нажата именно аккаунтом, открывшим запрос."""
     parsed = telegram_sender(sender)
     challenge = active_challenge(session,request_id,lock=True)
-    if not parsed or not challenge or challenge.telegram_id != parsed[0]:
+    if not parsed or not challenge or challenge.status != "pending":
         return False
-    if challenge.mode == "password":
-        identity = session.get(TelegramIdentity,parsed[0])
-        if not identity or identity.user_id != challenge.link_user_id:
-            return False
-    if challenge.status=="pending":
-        challenge.status = "confirmed" if approved else "cancelled"
-        session.commit()
-        return True
-    return False
+    check_password_sender(session,challenge,parsed[0])
+    if challenge.telegram_id != parsed[0]:
+        return False
+    challenge.status = "confirmed" if approved else "cancelled"
+    session.commit()
+    return True

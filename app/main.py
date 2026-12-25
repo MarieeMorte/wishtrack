@@ -259,7 +259,7 @@ def create_app(database_url=None):
 
     @app.post("/api/auth/telegram/finish")
     def telegram_finish(data: TelegramFinishInput, request: Request, response: Response, session: Session = Depends(get_session)):
-        return finish_challenge(session,request,response,data.id,data.password)
+        return finish_challenge(session,request,response,data.id,data.password,data.username)
 
     @app.post("/api/auth/telegram/cancel",status_code=204)
     def telegram_cancel(data: TelegramRequestInput, request: Request, response: Response, session: Session = Depends(get_session)):

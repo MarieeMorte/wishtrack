@@ -992,3 +992,72 @@ body.auth-screen{min-height:100dvh;display:flex;flex-direction:column}
 /* Для дробной цены с отдельными стрелками оставляем больше места в строке ссылки. */
 @media(min-width:571px){.offer-editor-row{grid-template-columns:minmax(0,1fr) minmax(152px, .75fr) auto}}
 @media(max-width:570px){.offer-editor-row{grid-template-columns:minmax(0,1fr) auto}}
+
+/* Желание: в верхней части только информация, внизу — единая панель действий. */
+.product-top,.product-top.no-actions{
+  grid-template-areas:"picture info price";
+  grid-template-rows:auto;
+  align-items:stretch;
+  column-gap:22px;
+}
+.product-top .picture{align-self:start}
+.product-top .product-info{align-self:center;padding:2px 0}
+.product-info .title-row{align-items:center;gap:7px 11px}
+.product-info h3{font-size:23px}
+.product-footer{align-items:center;gap:8px 14px}
+.product-controls{
+  display:flex;align-items:center;justify-content:flex-end;
+  flex-wrap:wrap;gap:6px;margin:0 0 0 auto;min-width:0;
+}
+.product-controls .button{min-height:35px;font-size:13px;border-radius:7px;padding:7px 10px}
+.product-controls .action-secondary{
+  background:var(--card);border-color:var(--line);color:var(--violet);
+}
+.product-controls .action-danger{background:transparent;border-color:#dcb4c2;color:var(--red-dark)}
+[data-theme="dark"] .product-controls .action-secondary{background:#302238;border-color:#594260}
+[data-theme="dark"] .product-controls .action-danger{border-color:#75445b}
+.product-controls .reserve-button{border-color:#b99559}
+.product-footer .reorder-bar{margin-left:auto}
+@media(max-width:850px){
+  .product-top,.product-top.no-actions{column-gap:15px}
+  .product-footer{justify-content:flex-start}
+  .product-controls{margin-left:0;justify-content:flex-start}
+  .product-footer .reorder-bar{margin-left:auto}
+}
+@media(max-width:620px){
+  .product-top,.product-top.no-actions{grid-template-areas:"picture info" "price price";gap:12px}
+  .product-info h3{font-size:19px}
+  .product-footer{gap:8px}
+  .product-controls{flex-basis:100%;padding-top:8px;border-top:1px solid var(--line);gap:5px}
+  .product-controls .button{min-height:33px;padding:6px 8px;font-size:12px}
+}
+.telegram-field,.telegram-alias-section{display:grid;gap:5px;min-width:0}
+.telegram-alias-section{gap:10px}
+.telegram-field label{display:grid;gap:6px;font-size:14px;font-weight:650}
+.telegram-field-error{font-size:13px;line-height:1.4;color:var(--red-dark);margin:0}
+.telegram-field input[aria-invalid="true"]{border-color:var(--red-dark)}
+.telegram-dialog .telegram-request-error{
+  border:1px solid #dcb4c2;background:#faeaf0;color:var(--red-dark);
+  padding:12px;border-radius:8px;font-size:14px;line-height:1.5;
+}
+[data-theme="dark"] .telegram-dialog .telegram-request-error{background:#462637;border-color:#75445b}
+.telegram-web-link{font-size:13px;text-align:center;color:var(--violet);text-decoration:underline;text-underline-offset:3px}
+.telegram-web-link:hover{color:var(--red-dark)}
+.telegram-dialog .telegram-finish{width:100%;min-height:44px}
+.telegram-password-form .telegram-finish{margin-top:4px}
+
+/* Чужой вишлист: имя владельца и логин объединены с аватаром. */
+.visitor-hero .hero-profile{--hero-avatar-size:68px;gap:14px;margin-top:15px}
+.visitor-hero .hero-profile-text{flex:1}
+.visitor-hero .profile-name{
+  flex-direction:column;justify-content:center;align-items:flex-start;align-content:stretch;flex-wrap:nowrap;gap:4px;
+}
+.visitor-hero .profile-name strong{
+  font-size:clamp(18px,1.65vw,23px);line-height:1.2;font-weight:750;max-width:100%;
+}
+.visitor-hero .profile-handle{font-size:14px;max-width:100%;overflow-wrap:anywhere;line-height:1.35}
+@media(max-width:570px){
+  .visitor-hero .hero-profile{--hero-avatar-size:54px;gap:11px;margin-top:13px}
+  .visitor-hero .profile-name strong{font-size:18px}
+  .visitor-hero .profile-handle{font-size:13px}
+}
