@@ -17,11 +17,12 @@ from sqlalchemy.orm import Session
 
 from .database import Base, make_engine
 from .history import price_point, seed_known_prices
+from .migrations import migrate_schema
 from .images import decode_image
 from .models import Offer, PricePoint, Product, ProductImage, ProductPreferences, ProductOwner, User, Reservation, Activity, TelegramChallenge, UserListSettings, ProductOrder, ProductComment, ProductCopy, WishlistSubscription, UserProfileDetails, utc_now
 from .schemas import (
     ArchiveInput, OfferInput, OfferOutput, PricePointOutput, Priority, ProductInput,
-    ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, offer_output,
+    ProductCreateInput, ProductOutput, SummaryOutput, aware, marketplace_for, marketplace_label, link_key, offer_output,
     product_output, RegisterInput, LoginInput, SettingsInput, UserOutput, ActivityOutput, DeleteAccountInput, ProfileInput, CommentInput, CommentOutput, OrderInput, ProfileOutput, SubscriptionOutput, ProfileEditInput, UserSearchOutput,
 )
 
@@ -62,6 +63,32 @@ def new_offer(data: OfferInput):
     return Offer(url=url, marketplace=marketplace_for(url), price=data.price)
 
 
+
+def ensure_unique_links(session, owner_id, urls, exclude_offer_id=None):
+    """Один URL на вишлист, включая оба архива. Старые дубли не удаляем."""
+    keys = [link_key(str(url)) for url in urls]
+    if not keys:
+        return
+    if len(set(keys)) != len(keys):
+        raise HTTPException(409, "Одна и та же ссылка указана несколько раз.")
+    # Сериализуем добавление/копирование/изменение ссылки у одного владельца.
+    # PostgreSQL блокирует строку до завершения транзакции.
+    session.scalar(select(User.id).where(User.id == owner_id).with_for_update())
+    query = select(Offer.id, Offer.url).join(ProductOwner, ProductOwner.product_id == Offer.product_id).where(
+        ProductOwner.user_id == owner_id
+    )
+    if exclude_offer_id is not None:
+        query = query.where(Offer.id != exclude_offer_id)
+    wanted = set(keys)
+    for _, url in session.execute(query):
+        if link_key(url) in wanted:
+            # Не раскрываем гостям названия закрытых/архивных желаний.
+            raise HTTPException(409, "Эта ссылка уже добавлена в этот вишлист.")
+
+
+def add_known_prices(session, offers, kind):
+    session.add_all(price_point(offer, kind) for offer in offers if offer.price is not None)
+
 def preferences_for(product: Product) -> ProductPreferences:
     if product.preferences is None:
         product.preferences = ProductPreferences(priority="normal")
@@ -92,12 +119,13 @@ def create_app(database_url=None):
         app.state.engine = engine
         try:
             Base.metadata.create_all(engine)
+            migrate_schema(engine)
             seed_known_prices(engine)
             yield
         finally:
             engine.dispose()
 
-    app = FastAPI(title="WishTrack API", version="2.6.0", lifespan=lifespan)
+    app = FastAPI(title="WishTrack API", version="2.7.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     limiter = AuthLimiter()
     telegram_limiter = AuthLimiter()
@@ -417,13 +445,15 @@ def create_app(database_url=None):
         user = require_user(request, session)
         items = [product_output(p) for p in owned_products(session,user)]
         active = [p for p in items if not p.archived_at]
-        done = [p for p in items if p.archived_at]
+        done = [p for p in items if p.archive_kind == "completed"]
+        deferred = [p for p in items if p.archive_kind == "deferred"]
+        shop_names = sorted({"Ozon", "Wildberries", "Яндекс Маркет"} | {o.marketplace for p in active for o in p.offers})
         purchases = [p.completed_price for p in done if p.completed_price is not None]
-        return {"active":len(active), "completed":len(done), "completion_percent":round(100*len(done)/len(items),1) if items else 0,
+        return {"active":len(active), "completed":len(done), "deferred":len(deferred), "completion_percent":round(100*len(done)/len(items),1) if items else 0,
             "total_price":str(sum((p.min_price for p in active if p.min_price is not None),Decimal("0"))),
             "spent":str(sum(purchases,Decimal("0"))), "known_purchases":len(purchases),
             "priority":{key:sum(p.priority==key for p in active) for key in PRIORITY_ORDER},
-            "shops":{shop:sum(o.marketplace==shop for p in active for o in p.offers) for shop in ("Ozon","Wildberries","Яндекс Маркет","Другой магазин")}}
+            "shops":{shop:sum(o.marketplace==shop for p in active for o in p.offers) for shop in shop_names}}
 
     @app.get("/api/export")
     def export(request: Request, session: Session = Depends(get_session)):
@@ -537,7 +567,9 @@ def create_app(database_url=None):
         priced = [p for p in active if p.min_price is not None]
         offers = [o for p in active for o in p.offers]
         return SummaryOutput(
-            active_count=len(active), archived_count=len(all_items) - len(active),
+            active_count=len(active), archived_count=sum(p.archive_kind == "completed" for p in all_items),
+            deferred_count=sum(p.archive_kind == "deferred" for p in all_items),
+            marketplaces=sorted({o.marketplace for p in all_items for o in p.offers}),
             priced_count=len(priced), offer_count=len(offers),
             stale_count=sum(o.is_stale for o in offers),
             total_price=sum((p.min_price for p in priced), Decimal("0.00")),
@@ -547,11 +579,11 @@ def create_app(database_url=None):
     def products(
         request: Request,
         username: str | None = None,
-        sort: str = "price_asc",
-        status: Literal["active", "archived", "all"] = "active",
+        sort: str = "newest",
+        status: Literal["active", "archived", "deferred", "all"] = "active",
         q: str = Query(default="", max_length=150),
         priority: Priority | None = None,
-        marketplace: Literal["Ozon", "Wildberries", "Яндекс Маркет", "Другой магазин"] | None = None,
+        marketplace: str | None = Query(default=None, max_length=253),
         min_price: Decimal | None = Query(default=None, ge=0, max_digits=12, decimal_places=2),
         max_price: Decimal | None = Query(default=None, ge=0, max_digits=12, decimal_places=2),
         stale_only: bool = False,
@@ -569,13 +601,16 @@ def create_app(database_url=None):
         for p in all_products(session,owner,viewer):
             if status == "active" and p.archived_at is not None:
                 continue
-            if status == "archived" and p.archived_at is None:
+            if status == "archived" and p.archive_kind != "completed":
+                continue
+            if status == "deferred" and p.archive_kind != "deferred":
                 continue
             if query and query not in (p.name + " " + p.description).casefold():
                 continue
             if priority and p.priority != priority:
                 continue
-            if marketplace and not any(o.marketplace == marketplace for o in p.offers):
+            if marketplace and not any(o.marketplace == marketplace or
+                    (marketplace == "Другой магазин" and marketplace_for(o.url) == marketplace) for o in p.offers):
                 continue
             # Старый параметр сохраняет прежнюю совместимость; новый
             # позволяет явно выбрать желания без устаревших предложений.
@@ -592,13 +627,11 @@ def create_app(database_url=None):
         if sort == "manual":
             return sorted(result, key=lambda p: (p.manual_position is None, p.manual_position or 0, p.id))
         if sort == "newest":
-            return result
+            return sorted(result, key=lambda p: (p.min_price is None, -p.id))
         if sort == "archived_newest":
-            return sorted(result, key=lambda p: p.archived_at or p.created_at, reverse=True)
+            return sorted(result, key=lambda p: (p.min_price is not None, p.archived_at or p.created_at), reverse=True)
         if sort == "priority":
-            return sorted(result, key=lambda p: (
-                PRIORITY_ORDER[p.priority], p.min_price is None, p.min_price or Decimal(0)
-            ))
+            return sorted(result, key=lambda p: (p.min_price is None, PRIORITY_ORDER[p.priority], -p.id))
         priced = [p for p in result if p.min_price is not None]
         unpriced = [p for p in result if p.min_price is None]
         priced.sort(key=lambda p: p.min_price, reverse=sort == "price_desc")
@@ -625,6 +658,7 @@ def create_app(database_url=None):
     @app.post("/api/products", response_model=ProductOutput, status_code=201)
     def create_product(request: Request, data: ProductCreateInput, session: Session = Depends(get_session)):
         viewer = require_user(request,session)
+        ensure_unique_links(session, viewer.id, [o.url for o in data.offers])
         product = Product(name=data.name, description=data.description,
                           preferences=ProductPreferences(priority=data.priority))
         product.offers = [new_offer(offer) for offer in data.offers]
@@ -632,7 +666,7 @@ def create_app(database_url=None):
             set_product_image(product, data.image_data)
         session.add(product)
         session.flush()
-        session.add_all(price_point(offer, "created") for offer in product.offers)
+        add_known_prices(session, product.offers, "created")
         session.add(ProductOwner(product_id=product.id,user_id=viewer.id))
         record_activity(session,viewer,viewer,"product_created",product.name)
         for offer in product.offers:
@@ -662,6 +696,7 @@ def create_app(database_url=None):
                     return product
             return None
 
+        session.scalar(select(User.id).where(User.id == viewer.id).with_for_update())
         existing = existing_copy()
         if existing:
             response.status_code = 200
@@ -669,6 +704,7 @@ def create_app(database_url=None):
 
         # Копируются данные, а не ссылки на строки исходного владельца.
         # Возраст текущих цен сохраняется: копирование не является их подтверждением.
+        ensure_unique_links(session, viewer.id, [o.url for o in source.offers])
         product = Product(name=source.name, description=source.description,
                           preferences=ProductPreferences(priority="normal"))
         if source.image:
@@ -682,7 +718,7 @@ def create_app(database_url=None):
             session.flush()
             session.add(ProductOwner(product_id=product.id, user_id=viewer.id))
             session.add(ProductCopy(source_product_id=source.id, user_id=viewer.id, copied_product_id=product.id))
-            session.add_all(price_point(offer, "baseline") for offer in product.offers)
+            add_known_prices(session, product.offers, "baseline")
             record_activity(session, viewer, viewer, "product_copied", product.name)
             session.commit()
         except IntegrityError:
@@ -740,11 +776,12 @@ def create_app(database_url=None):
         preferences = preferences_for(product)
         if preferences.archived_at is None:
             preferences.archived_at = utc_now()
+            preferences.archive_kind = data.kind
             product.manual_order = None
-            preferences.completed_price = data.completed_price
+            preferences.completed_price = data.completed_price if data.kind == "completed" else None
             reservation = session.get(Reservation,product.id)
             if reservation: session.delete(reservation)
-            record_activity(session,owner,viewer,"archived",product.name, f"Стоимость покупки: {data.completed_price} ₽" if data.completed_price is not None else "")
+            record_activity(session,owner,viewer,"archived" if data.kind == "completed" else "deferred",product.name, f"Стоимость покупки: {preferences.completed_price} ₽" if preferences.completed_price is not None else "")
         session.commit()
         session.refresh(product)
         return output_product(session,product,owner,viewer)
@@ -756,6 +793,7 @@ def create_app(database_url=None):
         owner = access_product(session,product,viewer,"owner")
         preferences = preferences_for(product)
         preferences.archived_at = None
+        preferences.archive_kind = None
         preferences.completed_price = None
         record_activity(session,owner,viewer,"restored",product.name)
         session.commit()
@@ -836,7 +874,7 @@ def create_app(database_url=None):
             PricePoint.product_id == product_id
         ).order_by(PricePoint.recorded_at, PricePoint.id))
         return [
-            PricePointOutput(id=p.id, offer_id=p.offer_id, marketplace=p.marketplace, url=p.url,
+            PricePointOutput(id=p.id, offer_id=p.offer_id, marketplace=marketplace_label(p.url), url=p.url,
                              price=p.price, recorded_at=aware(p.recorded_at), kind=p.kind,
                              current_offer=p.offer_id in active_ids)
             for p in records
@@ -867,11 +905,12 @@ def create_app(database_url=None):
         product = find_or_404(session,Product,product_id)
         viewer = current_user(request,session)
         owner = access_product(session,product,viewer,"offers")
+        ensure_unique_links(session, owner.id, [data.url])
         offer = new_offer(data)
         offer.product_id = product_id
         session.add(offer)
         session.flush()
-        session.add(price_point(offer, "created"))
+        add_known_prices(session, [offer], "created")
         record_activity(session,owner,viewer,"offer_created",product.name,f"{offer.marketplace}: {offer.price} ₽")
         session.commit()
         session.refresh(offer)
@@ -882,18 +921,27 @@ def create_app(database_url=None):
         offer = find_or_404(session, Offer, offer_id)
         viewer = current_user(request,session)
         owner = access_product(session,offer.product,viewer,"offers")
+        # Все изменения ссылок проходят через ту же блокировку владельца,
+        # включая изменения цены уже существующих ссылок.
+        session.scalar(select(User.id).where(User.id == owner.id).with_for_update())
+        offer = session.scalar(select(Offer).where(Offer.id == offer_id).with_for_update().execution_options(populate_existing=True))
+        if offer is None:
+            raise HTTPException(404, "Запись не найдена")
         url = str(data.url)
         old_price = offer.price
         old_url = offer.url
         price_changed = offer.price != data.price
         url_changed = offer.url != url
+        # Разрешаем менять цену старой дублирующейся ссылки; не создаём новых дублей.
+        if link_key(offer.url) != link_key(url):
+            ensure_unique_links(session, owner.id, [url], exclude_offer_id=offer.id)
         if price_changed or url_changed:
             offer.updated_at = utc_now()
         offer.price = data.price
         offer.url = url
         offer.marketplace = marketplace_for(url)
         if price_changed or url_changed:
-            session.add(price_point(offer, "relinked" if url_changed else "changed"))
+            add_known_prices(session, [offer], "relinked" if url_changed else "changed")
             record_activity(session,owner,viewer,"offer_updated",offer.product.name,f"{old_price} → {offer.price} ₽"+(f"; ссылка: {old_url} → {url}" if url_changed else ""))
         session.commit()
         session.refresh(offer)

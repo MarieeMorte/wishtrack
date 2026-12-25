@@ -291,8 +291,8 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
 .theme-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;flex-shrink:0}
 .theme-toggle:hover{transform:none}
 @media(min-width:601px){
-  body:not(.auth-screen) .account-nav{gap:8px}
-  body:not(.auth-screen) .account-nav .button:not(.account-profile){padding-inline:12px}
+  body:not(.auth-screen):not(.signed-in) .account-nav{gap:8px}
+  body:not(.auth-screen):not(.signed-in) .account-nav .button:not(.account-profile){padding-inline:12px}
 }
 .theme-icon{display:inline-grid;place-items:center;flex:0 0 20px;width:20px;font-size:19px;line-height:1}
 .theme-label{display:grid;grid-template-areas:"label";place-items:center}
@@ -667,19 +667,66 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 34px)}
   .auth-screen .account-nav .people-search{min-width:0;max-width:none}
 }
 @media(max-width:600px){
-  body:not(.auth-screen) .account-nav{width:100%}
-  body:not(.auth-screen) .account-nav .people-search{flex:1 0 100%;width:100%}
+  body:not(.auth-screen):not(.signed-in) .account-nav{width:100%}
+  body:not(.auth-screen):not(.signed-in) .account-nav .people-search{flex:1 0 100%;width:100%}
 }
 @media(max-width:540px){
   .auth-screen .account-nav .people-search{--search-height:50px}
 }
 /* На широком экране все элементы шапки личного кабинета в одной строке. */
 @media(min-width:1160px){
-  body:not(.auth-screen) .account-nav{flex-wrap:nowrap;gap:6px;min-width:0}
-  body:not(.auth-screen) .account-nav .button:not(.account-profile){padding-inline:10px;flex-shrink:0}
-  body:not(.auth-screen) .nav-link{white-space:nowrap;flex-shrink:0}
-  body:not(.auth-screen) .account-nav .people-search{flex:0 1 190px;width:190px}
-  body:not(.auth-screen) .account-nav .people-search input{font-size:12px}
-  body:not(.auth-screen) .account-nav .account-profile{min-width:70px;max-width:170px;flex:0 1 auto}
-  body:not(.auth-screen) .account-profile>span:last-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  body:not(.auth-screen):not(.signed-in) .account-nav{flex-wrap:nowrap;gap:6px;min-width:0}
+  body:not(.auth-screen):not(.signed-in) .account-nav .button:not(.account-profile){padding-inline:10px;flex-shrink:0}
+  body:not(.auth-screen):not(.signed-in) .nav-link{white-space:nowrap;flex-shrink:0}
+  body:not(.auth-screen):not(.signed-in) .account-nav .people-search{flex:0 1 190px;width:190px}
+  body:not(.auth-screen):not(.signed-in) .account-nav .people-search input{font-size:12px}
+  body:not(.auth-screen):not(.signed-in) .account-nav .account-profile{min-width:70px;max-width:170px;flex:0 1 auto}
+  body:not(.auth-screen):not(.signed-in) .account-profile>span:last-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
+
+/* Более просторная шапка аккаунта; стартовое окно остаётся прежним. */
+.signed-in .topbar-inner{max-width:1440px;min-height:94px;gap:24px;padding-block:16px}
+.signed-in .account-nav{gap:12px;min-width:0;justify-content:flex-end}
+.signed-in .account-nav .button,.signed-in .account-nav .nav-link{
+  display:inline-flex;align-items:center;justify-content:center;min-height:46px;
+  padding:10px 15px;font-size:14px;line-height:1.3;font-weight:650;
+  white-space:nowrap;flex-shrink:0;
+}
+.signed-in .account-nav .nav-link{padding-inline:6px}
+.signed-in .account-nav .account-profile{padding:7px 12px;gap:8px;min-width:70px;max-width:208px;flex-shrink:1}
+.signed-in .account-nav #account-name{font-size:14px}
+.signed-in .account-profile>span:last-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.signed-in .account-nav .people-search{--search-height:46px;flex:0 1 232px;width:232px;min-width:190px}
+.signed-in .account-nav .people-search input{font-size:14px;padding-right:42px}
+.signed-in .people-search-submit{width:36px}
+.owner-tools{gap:11px;margin-top:20px}
+.owner-tools .button{min-height:42px;font-size:14px;padding:9px 14px}
+.signed-in .account-nav .button:hover,.owner-tools .button:hover{transform:none}
+@media(min-width:1350px){
+  .signed-in .account-nav{flex-wrap:nowrap}
+}
+@media(max-width:1349px){
+  .signed-in .topbar-inner{flex-wrap:wrap;gap:12px}
+  .signed-in .account-nav{width:100%;flex-wrap:wrap;justify-content:flex-start}
+}
+@media(max-width:760px){
+  .signed-in .account-nav{gap:9px}
+  .signed-in .account-nav .button,.signed-in .account-nav .nav-link{font-size:13px;padding:9px 11px;min-height:44px}
+  .signed-in .account-nav #account-name{font-size:13px}
+  .signed-in .account-nav .people-search{flex:1 0 100%;width:100%;--search-height:46px}
+  .owner-tools{gap:8px}
+  .owner-tools .button{font-size:13px;padding:8px 11px}
+}
+@media(max-width:350px){
+  .signed-in .account-nav .button,.signed-in .account-nav .nav-link{font-size:12px;padding-inline:8px}
+}
+/* Вертикальные фото 3:4, без обрезки или растяжения исходника. */
+.product-top{grid-template-columns:116px minmax(0,1fr) auto}
+.product-top .picture{width:100%;height:auto;aspect-ratio:3/4}
+.product-top .picture img{width:100%;height:100%;object-fit:contain;object-position:center}
+.market a{display:inline;font-size:inherit;font-weight:inherit;margin:0;text-decoration:none;overflow-wrap:anywhere}
+.market a:hover{text-decoration:underline}
+.offer-price.no-offer-price{white-space:normal;font-size:13px;font-weight:600;color:var(--muted)}
+.stat-bar-row>span{overflow-wrap:anywhere;min-width:0}
+@media(max-width:850px){.product-top{grid-template-columns:92px minmax(0,1fr) auto}}
+@media(max-width:570px){.product-top{grid-template-columns:78px minmax(0,1fr)}}

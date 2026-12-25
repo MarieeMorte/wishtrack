@@ -27,7 +27,7 @@ class ProductInput(BaseModel):
 
 class OfferInput(BaseModel):
     url: HttpUrl
-    price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
 
 
 class ProductCreateInput(ProductInput):
@@ -47,6 +47,21 @@ def marketplace_for(url: str) -> str:
     return "Другой магазин"
 
 
+def marketplace_label(url: str) -> str:
+    category = marketplace_for(url)
+    if category != "Другой магазин":
+        return category
+    return (urlsplit(url).hostname or "").lower().removeprefix("www.") or category
+
+
+def link_key(url: str) -> str:
+    # Не угадываем идентификаторы товарных страниц разных магазинов.
+    # Убираем лишь фрагмент (#...), который не меняет HTTP-ресурс,
+    # и нормализуем стандартные URL через HttpUrl.
+    normalized = str(HttpUrl(url))
+    return normalized.split("#", 1)[0]
+
+
 def aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
@@ -60,7 +75,7 @@ class OfferOutput(BaseModel):
     product_id: int
     marketplace: str
     url: str
-    price: Decimal
+    price: Decimal | None
     updated_at: datetime
     is_stale: bool
 
@@ -75,6 +90,7 @@ class ProductOutput(BaseModel):
     image_url: str | None
     priority: Priority
     archived_at: datetime | None
+    archive_kind: Literal["completed", "deferred"] | None = None
     completed_price: Decimal | None
     owner_username: str | None = None
     can_manage: bool = False
@@ -89,6 +105,7 @@ class ProductOutput(BaseModel):
 
 
 class ArchiveInput(BaseModel):
+    kind: Literal["completed", "deferred"] = "completed"
     completed_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
 
 
@@ -106,6 +123,8 @@ class PricePointOutput(BaseModel):
 class SummaryOutput(BaseModel):
     active_count: int
     archived_count: int
+    deferred_count: int = 0
+    marketplaces: list[str] = Field(default_factory=list)
     priced_count: int
     offer_count: int
     stale_count: int
@@ -114,9 +133,9 @@ class SummaryOutput(BaseModel):
 
 def offer_output(offer):
     return OfferOutput(
-        id=offer.id, product_id=offer.product_id, marketplace=offer.marketplace,
+        id=offer.id, product_id=offer.product_id, marketplace=marketplace_label(offer.url),
         url=offer.url, price=offer.price, updated_at=aware(offer.updated_at),
-        is_stale=stale(offer.updated_at),
+        is_stale=offer.price is not None and stale(offer.updated_at),
     )
 
 
@@ -126,11 +145,12 @@ def product_output(product):
     return ProductOutput(
         id=product.id, name=product.name, description=product.description,
         created_at=aware(product.created_at), offers=offers,
-        min_price=min((o.price for o in offers), default=None),
+        min_price=min((o.price for o in offers if o.price is not None), default=None),
         image_url=f"/api/products/{product.id}/image?v={product.image.revision}" if product.image else None,
         priority=preferences.priority if preferences else "normal",
         manual_position=product.manual_order.position if product.manual_order else None,
         archived_at=aware(preferences.archived_at) if preferences and preferences.archived_at else None,
+        archive_kind=(preferences.archive_kind or "completed") if preferences and preferences.archived_at else None,
         completed_price=preferences.completed_price if preferences else None,
     )
 

@@ -69,18 +69,18 @@
       <button id="share-list" class="button outline">Поделиться вишлистом</button>
       <button id="settings-btn" class="button outline">Настройки</button>
       <button id="stats-btn" class="button outline">Статистика</button>
-      <button id="activity-btn" class="button outline">История действий</button>
       <button id="backup-btn" class="button outline">Экспорт</button>
     </nav>
     <section class="catalog" aria-label="Товары">
       <div id="list-controls">
         <div class="view-tabs" aria-label="Разделы вишлиста">
           <button type="button" class="tab active" id="active-tab" aria-pressed="true">Желания <span id="active-count">—</span></button>
-          <button type="button" class="tab" id="archive-tab" aria-pressed="false">Архив <span id="archive-count">—</span></button>
+          <button type="button" class="tab" id="deferred-tab" aria-pressed="false">Архив <span id="deferred-count">—</span></button>
+          <button type="button" class="tab" id="archive-tab" aria-pressed="false">Исполнено <span id="archive-count">—</span></button>
         </div>
         <div class="section-head search-row">
           <label class="search">Поиск <input type="search" id="search" name="wishtrack_wish_query" maxlength="150" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Название или описание"></label>
-          <label class="sort">Сортировка <select id="sort"><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="newest">Сначала новые</option><option value="priority">По приоритету</option><option value="manual" id="manual-sort">Ручной порядок</option><option value="archived_newest" id="archive-sort" hidden>Недавно исполненные</option></select></label>
+          <label class="sort">Сортировка <select id="sort"><option value="newest">Сначала новые</option><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="priority">По приоритету</option><option value="manual" id="manual-sort">Ручной порядок</option><option value="archived_newest" id="archive-sort" hidden>Недавно перемещённые</option></select></label>
         </div>
         <p id="manual-hint" class="manual-hint" hidden></p>
         <details id="filter-box" class="filter-box">
@@ -88,8 +88,8 @@
           <div class="filters">
             <label>Приоритет <select id="priority-filter"><option value="">Любой</option><option value="high">Очень хочу</option><option value="normal">Хочу</option><option value="low">Когда-нибудь</option></select></label>
             <label>Маркетплейс <select id="market-filter"><option value="">Все магазины</option><option>Ozon</option><option>Wildberries</option><option>Яндекс Маркет</option><option>Другой магазин</option></select></label>
-            <label>Лучшая цена от, ₽ <input type="number" id="min-price" min="0" max="9999999999.99" step="0.01" autocomplete="off" inputmode="decimal" placeholder="0"></label>
-            <label>Лучшая цена до, ₽ <input type="number" id="max-price" min="0" max="9999999999.99" step="0.01" autocomplete="off" inputmode="decimal" placeholder="Любая"></label>
+            <label>Лучшая цена от, ₽ <input type="number" id="min-price" min="0" max="9999999999.99" step="1" autocomplete="off" inputmode="decimal" placeholder="0"></label>
+            <label>Лучшая цена до, ₽ <input type="number" id="max-price" min="0" max="9999999999.99" step="1" autocomplete="off" inputmode="decimal" placeholder="Любая"></label>
             <label class="freshness-filter">Актуальность цен <select id="stale-filter"><option value="">Любая</option><option value="stale">Есть устаревшие цены</option><option value="fresh">Нет устаревших цен</option></select></label>
             <button type="button" class="button quiet" id="reset-filters">Сбросить фильтры</button>
           </div>

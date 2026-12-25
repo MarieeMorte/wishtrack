@@ -54,7 +54,7 @@ class Offer(Base):
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
     marketplace: Mapped[str] = mapped_column(String(60))
     url: Mapped[str] = mapped_column(String(2083))
-    price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     product: Mapped[Product] = relationship(back_populates="offers")
 
@@ -76,6 +76,7 @@ class ProductPreferences(Base):
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
     priority: Mapped[str] = mapped_column(String(12), default="normal")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archive_kind: Mapped[str | None] = mapped_column(String(12), nullable=True)
     completed_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     product: Mapped[Product] = relationship(back_populates="preferences")
 

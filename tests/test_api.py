@@ -93,7 +93,7 @@ def test_invalid_input_and_delete_cascade(client):
     assert client.post(f"/api/products/{item}/offers",json={"url":"javascript:alert(1)","price":"100"}).status_code == 422
     assert client.post(f"/api/products/{item}/offers",json={"url":"https://ozon.ru/","price":"-1"}).status_code == 422
     row = offer(client,item,"https://ozon.ru.evil.example/item",100)
-    assert row["marketplace"] == "Другой магазин"
+    assert row["marketplace"] == "ozon.ru.evil.example"
     client.delete(f"/api/products/{item}")
     assert client.delete(f"/api/offers/{row['id']}").status_code == 404
 
@@ -1109,3 +1109,129 @@ def test_frontend_cache_and_dom_contract(client):
     assert old_url.status_code == 307 and old_url.headers["location"] == "/"
     assert old_url.headers["cache-control"] == "no-store"
     assert client.get("/api/auth/me").headers["cache-control"] == "no-store"
+
+
+def test_optional_prices_domains_and_stable_default_sort(client):
+    one = client.post("/api/products", json={"name":"Первое", "offers":[
+        {"url":"https://www.example.org/item", "price":"500.25"},
+        {"url":"https://ozon.ru/collection"}
+    ]}).json()
+    two = client.post("/api/products", json={"name":"Второе", "offers":[
+        {"url":"https://wildberries.ru/item", "price":1000}
+    ]}).json()
+    three = client.post("/api/products", json={"name":"Подборка", "offers":[
+        {"url":"https://example.net/list","price":None}
+    ]}).json()
+    assert one["min_price"]=="500.25" and one["offers"][1]["price"] is None
+    assert three["min_price"] is None and not three["offers"][0]["is_stale"]
+    assert client.get(f"/api/products/{three['id']}/history").json()==[]
+    ids=lambda path: [p["id"] for p in client.get(path).json()]
+    assert ids("/api/products")==[two["id"],one["id"],three["id"]]
+    oid=one["offers"][0]["id"]
+    client.put(f"/api/offers/{oid}",json={"url":"https://www.example.org/item","price":"10.25"}).raise_for_status()
+    assert ids("/api/products")==[two["id"],one["id"],three["id"]]
+    assert ids("/api/products?sort=price_asc")==[one["id"],two["id"],three["id"]]
+    assert ids("/api/products?sort=price_desc")==[two["id"],one["id"],three["id"]]
+    assert ids("/api/products?marketplace=example.org")==[one["id"]]
+    assert set(ids("/api/products?marketplace=Другой магазин"))=={one["id"],three["id"]}
+    assert client.get("/api/stats").json()["shops"]["example.org"]==1
+    assert client.get("/api/summary").json()["priced_count"]==2
+    assert float(client.get("/api/summary").json()["total_price"])==1010.25
+    client.put(f"/api/offers/{oid}",json={"url":"https://www.example.org/item","price":None}).raise_for_status()
+    assert client.get(f"/api/products/{one['id']}").json()["min_price"] is None
+    assert [float(p["price"]) for p in client.get(f"/api/products/{one['id']}/history").json()]==[500.25,10.25]
+    assert client.get("/api/export").status_code==200
+
+
+def test_duplicate_links_scoped_to_owner_and_archives(client):
+    first=client.post("/api/products",json={"name":"Первое","offers":[{"url":"https://ozon.ru/item#first","price":100}]}).json()
+    second=product(client,"Второе")
+    duplicate={"url":"https://OZON.ru/item#second","price":None}
+    path=f"/api/products/{second}/offers"
+    assert client.post(path,json=duplicate).status_code==409
+    assert client.post("/api/products",json={"name":"Дубль","offers":[duplicate]}).status_code==409
+    assert client.post("/api/products",json={"name":"Дубль в форме","offers":[
+        {"url":"https://example.com/a"},{"url":"https://example.com/a#other"}]}).status_code==409
+    other_offer=client.post(path,json={"url":"https://example.com/b"}).json()
+    assert client.put(f"/api/offers/{other_offer['id']}",json=duplicate).status_code==409
+    client.post(f"/api/products/{first['id']}/archive",json={"kind":"deferred"}).raise_for_status()
+    assert client.post(path,json=duplicate).status_code==409
+    other=visitor(client,"same_link_other")
+    assert other.post("/api/products",json={"name":"Мой собственный","offers":[duplicate]}).status_code==201
+    assert len(client.get("/api/products?status=all").json())==2
+    assert client.get(f"/api/products/{first['id']}").json()["offers"][0]["price"]=="100.00"
+    # После удаления самой ссылки она снова доступна в этом вишлисте.
+    client.delete(f"/api/products/{first['id']}").raise_for_status()
+    assert client.post(path,json=duplicate).status_code==201
+
+
+def test_deferred_separate_from_completed_and_restore(client):
+    item=client.post("/api/products",json={"name":"Нет в наличии","image_data":make_image_data(),
+        "offers":[{"url":"https://example.org/item"}]}).json()
+    pid=item["id"]
+    deferred=client.post(f"/api/products/{pid}/archive",json={"kind":"deferred"}).json()
+    assert deferred["archive_kind"]=="deferred" and deferred["completed_price"] is None
+    assert client.get("/api/products").json()==[]
+    assert client.get("/api/products?status=archived").json()==[]
+    assert client.get("/api/products?status=deferred").json()[0]["id"]==pid
+    summary=client.get("/api/summary").json()
+    assert summary["deferred_count"]==1 and summary["archived_count"]==0
+    assert client.get("/api/stats").json()["completed"]==0
+    guest=TestClient(client.app,headers=HEADERS)
+    assert guest.get(f"/api/products/{pid}").status_code==404
+    assert guest.get("/api/products?username=dasha&status=deferred").json()==[]
+    assert client.get("/api/export").json()["products"][0]["archive_kind"]=="deferred"
+    restored=client.post(f"/api/products/{pid}/restore").json()
+    assert restored["archive_kind"] is None and restored["archived_at"] is None
+    assert restored["offers"]==item["offers"] and restored["image_url"]==item["image_url"]
+    complete=client.post(f"/api/products/{pid}/archive",json={"completed_price":123}).json()
+    assert complete["archive_kind"]=="completed"
+    assert client.get("/api/stats").json()["completed"]==1
+
+
+def test_legacy_schema_upgrade_preserves_account_offers_images_history(tmp_path):
+    """Моделируем структуру предыдущей версии с реально заполненной БД."""
+    from sqlalchemy import inspect
+    from app.database import make_engine
+    url=f"sqlite:///{tmp_path/'migration.sqlite3'}"
+    with TestClient(create_app(url),headers=HEADERS) as old:
+        register(old)
+        record=old.post("/api/products",json={"name":"Сохранить","description":"Данные",
+            "image_data":make_image_data(),"offers":[{"url":"https://example.org/existing","price":"123.45"}]}).json()
+        pid=record["id"];oid=record["offers"][0]["id"]
+        deleted=offer(old,pid,"https://ozon.ru/old",42)
+        old.delete(f"/api/offers/{deleted['id']}").raise_for_status()
+        done=old.post("/api/products",json={"name":"Куплено"}).json()
+        old.post(f"/api/products/{done['id']}/archive",json={"completed_price":"12.34"}).raise_for_status()
+        before_image=old.get(record["image_url"]).content
+        before_history=old.get(f"/api/products/{pid}/history").json()
+        cookie=old.cookies.get("wishtrack_session")
+    # Только тестовая БД: возвращаем старые определения колонок.
+    engine=make_engine(url)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE product_preferences DROP COLUMN archive_kind")
+        conn.exec_driver_sql("""CREATE TABLE offers_old_test(id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            marketplace VARCHAR(60) NOT NULL,url VARCHAR(2083) NOT NULL,price NUMERIC(12,2) NOT NULL,
+            updated_at DATETIME NOT NULL)""")
+        conn.exec_driver_sql("INSERT INTO offers_old_test SELECT * FROM offers")
+        conn.exec_driver_sql("DROP TABLE offers")
+        conn.exec_driver_sql("ALTER TABLE offers_old_test RENAME TO offers")
+        conn.exec_driver_sql("CREATE INDEX ix_offers_product_id ON offers(product_id)")
+        conn.exec_driver_sql("UPDATE sqlite_sequence SET seq=? WHERE name='offers'",(deleted["id"],))
+    engine.dispose()
+    for attempt in range(2):
+        with TestClient(create_app(url),headers=HEADERS) as updated:
+            # Вход в старый аккаунт и доступ к ранее загруженным файлам.
+            updated.post("/api/auth/login",json=ACCOUNT).raise_for_status()
+            actual=updated.get(f"/api/products/{pid}").json()
+            assert actual["name"]==record["name"] and actual["description"]=="Данные"
+            assert actual["offers"][0]["id"]==oid and actual["offers"][0]["price"]=="123.45"
+            assert updated.get(actual["image_url"]).content==before_image
+            assert updated.get(f"/api/products/{done['id']}").json()["archive_kind"]=="completed"
+            history=updated.get(f"/api/products/{pid}/history").json()
+            assert history==before_history
+            assert next(c for c in inspect(updated.app.state.engine).get_columns("offers") if c["name"]=="price")["nullable"]
+            if attempt==1:
+                fresh=updated.post(f"/api/products/{pid}/offers",json={"url":"https://example.org/new"}).json()
+                assert fresh["id"]>deleted["id"] and fresh["price"] is None

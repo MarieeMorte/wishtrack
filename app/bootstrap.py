@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from .database import Base, make_engine
 from .history import seed_known_prices
+from .migrations import migrate_schema
 from .models import User, Product, ProductOwner
 from .auth import create_user, legacy_ids
 from .schemas import RegisterInput
@@ -50,6 +51,7 @@ def main():
     engine = make_engine()
     try:
         Base.metadata.create_all(engine)
+        migrate_schema(engine)
         if not args.discard_legacy:
             seed_known_prices(engine)
         with Session(engine) as session:

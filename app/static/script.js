@@ -2,7 +2,7 @@
 "use strict";
 
 // Проверяем согласованность разметки и скрипта ДО обращения к элементам.
-const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "activity-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
+const REQUIRED_IDS = ["account-nav", "find-users-form", "find-users-query", "find-users-btn", "my-list-link", "subscriptions-btn", "reservations-btn", "account-name", "tg-nav", "login-btn", "register-btn", "logout-btn", "theme-toggle", "welcome", "tg-welcome", "welcome-login", "welcome-register", "setup-message", "workspace", "hero", "list-title", "hero-profile", "visibility-status", "product-count", "product-word", "offer-count", "offer-word", "stale-dot", "stale-summary", "stale-count", "stale-word", "wishlist-total", "priced-caption", "add-product", "subscribe-list", "owner-tools", "share-list", "settings-btn", "stats-btn", "backup-btn", "list-controls", "active-tab", "active-count", "archive-tab", "archive-count", "deferred-tab", "deferred-count", "search", "sort", "manual-sort", "archive-sort", "manual-hint", "filter-box", "filter-count", "priority-filter", "market-filter", "min-price", "max-price", "stale-filter", "reset-filters", "shared-header", "back-to-list", "subscribe-detail", "notice", "products", "dialog", "form", "dialog-title", "close-dialog", "fields", "form-error", "cancel", "save", "confirm-dialog", "confirm-form", "confirm-title", "close-confirm", "confirm-message", "confirm-error", "cancel-confirm", "confirm-delete", "share-dialog", "share-title", "close-share", "share-label-text", "share-link", "share-feedback", "cancel-share", "copy-share", "panel-dialog", "panel-title", "close-panel", "panel-content"];
 const refreshParameter = "_wt_refresh";
 const recoveryAttempt = new URL(location.href).searchParams.has(refreshParameter);
 const revision = document.querySelector('meta[name="wishtrack-ui"]')?.content
@@ -102,7 +102,7 @@ function ownerQuery(query = new URLSearchParams()) {
   return query;
 }
 let view = "active";
-let activeSort = "price_asc";
+let activeSort = "newest";
 let savingOrder = false;
 let searchTimer = null;
 let saveAction = null;
@@ -110,7 +110,7 @@ let pasteImageAction = null;
 let confirmAction = null;
 let previewURL = null;
 const money = value => new Intl.NumberFormat("ru-RU", {
-  style: "currency", currency: "RUB", maximumFractionDigits: 2,
+  style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2,
 }).format(Number(value));
 
 function el(tag, className = "", text = "") {
@@ -197,15 +197,23 @@ window.addEventListener("unhandledrejection",event=>{
 function priceValidation(input){
   input.setCustomValidity("");
   let message="";
-  if(input.validity.badInput)message="Введи корректную цену.";
-  else if(input.validity.valueMissing)message="Укажи цену.";
-  else if(input.validity.rangeUnderflow)message=input.min==="0"?"Цена не может быть отрицательной.":"Цена должна быть больше нуля (от 0,01 ₽).";
+  const value=input.valueAsNumber, minimum=Number(input.dataset.priceMinimum??input.min??0);
+  // При шаге 1 базу шага задаёт текущее значение, чтобы при редактировании
+  // старые цены с копейками не округлялись и не считались ошибочными.
+  if(input.step==="1"&&!input.validity.badInput)input.defaultValue=input.value;
+  if(input.validity.badInput)message="Введите корректную цену.";
+  else if(input.validity.valueMissing)message="Укажите цену.";
+  else if(input.value!==""&&!Number.isFinite(value))message="Введите корректную цену.";
+  else if(input.value!==""&&value<minimum)message=minimum===0?"Цена не может быть отрицательной.":"Цена должна быть больше нуля.";
   else if(input.validity.rangeOverflow)message="Цена слишком большая.";
-  else if(input.validity.stepMismatch)message="Введи не более двух знаков после запятой.";
+  else if(input.value!==""&&value!==Number(value.toFixed(2)))message="Укажите не более двух знаков после запятой.";
   input.setCustomValidity(message);
   return message;
 }
 function configurePrice(input){
+  input.dataset.priceMinimum=input.min||"0";
+  input.removeAttribute("min");
+  input.step="1";
   input.max="9999999999.99";
   input.inputMode="decimal";
   let shownMessage="";
@@ -396,7 +404,7 @@ function offerEditor() {
     if (rows.children.length >= 30) return formError("Можно добавить не более 30 предложений за раз");
     const row = el("div", "offer-editor-row");
     const url = field({label:"Ссылка на товар",type:"url",placeholder:"https://...",maxLength:2083});
-    const price = field({label:"Цена, ₽",type:"number",min:"0.01",step:"0.01",placeholder:"0,00"});
+    const price = field({label:"Цена, ₽",type:"number",min:"0.01",step:"1",placeholder:"Необязательно"});
     const remove = el("button", "icon-button", "×");
     remove.type = "button";
     remove.title = "Убрать предложение";
@@ -415,8 +423,8 @@ function offerEditor() {
       for (const [index,row] of [...rows.children].entries()) {
         const [url,price] = [...row.querySelectorAll("input")].map(x => x.value.trim());
         if (!url && !price) continue;
-        if (!url || !price) throw new UserFacingError("Заполните ссылку и цену в предложении № " + (index + 1));
-        result.push({url,price});
+        if (!url) throw new UserFacingError("Укажите ссылку в предложении № " + (index + 1));
+        result.push({url,price:price||null});
       }
       return result;
     }
@@ -458,8 +466,7 @@ function productForm(product) {
       if (offers) data.offers = offers.value();
       const photo = await image.value();
       if (photo !== undefined) data.image_data = photo;
-      const saved = await api(product ? "/products/" + product.id : "/products", product ? "PUT" : "POST", data);
-      if (!product && saved.offers.length) expanded.add(saved.id);
+      await api(product ? "/products/" + product.id : "/products", product ? "PUT" : "POST", data);
     },
     file => image.paste(file)
   );
@@ -467,11 +474,10 @@ function productForm(product) {
 
 function offerForm(product, offer) {
   const url = field({label:"Ссылка на товар",name:"wishtrack_offer_url",type:"url",value:offer?.url,required:true,maxLength:2083,placeholder:"https://..."});
-  const price = field({label:"Цена, ₽",name:"wishtrack_offer_price",type:"number",value:offer?.price,required:true,step:"0.01",min:"0.01"});
+  const price = field({label:"Цена, ₽",name:"wishtrack_offer_price",type:"number",value:offer?.price,step:"1",min:"0.01",placeholder:"Необязательно"});
   beginForm(offer ? "Редактировать предложение" : "Добавить предложение",
     [url.wrapper,price.wrapper], async () => {
-      await api(offer ? "/offers/" + offer.id : "/products/" + product.id + "/offers", offer ? "PUT" : "POST", {url:url.input.value,price:price.input.value});
-      expanded.add(product.id);
+      await api(offer ? "/offers/" + offer.id : "/products/" + product.id + "/offers", offer ? "PUT" : "POST", {url:url.input.value,price:price.input.value||null});
     }
   );
 }
@@ -535,13 +541,18 @@ $("confirm-form").addEventListener("submit",async event => {
 const shops = {"Ozon":"ozon","Wildberries":"wb","Яндекс Маркет":"ym"};
 
 function archiveForm(product) {
-  const price = field({label:"Фактическая стоимость покупки, ₽ (необязательно)",type:"number",min:"0",step:"0.01",placeholder:"Если известна"});
+  const price = field({label:"Фактическая стоимость покупки, ₽ (необязательно)",type:"number",min:"0",step:"1",placeholder:"Если известна"});
   beginForm("Желание исполнено!", [
-    el("p","archive-help","«" + product.name + "» переместится в архив. В любой момент можно вернуть его в вишлист или удалить."),
+    el("p","archive-help","«" + product.name + "» переместится в раздел «Исполнено». В любой момент можно вернуть его в вишлист или удалить."),
     price.wrapper,
   ], async () => {
     await api("/products/" + product.id + "/archive","POST",{completed_price:price.input.value === "" ? null : price.input.value});
-  }, null, "В архив");
+  }, null, "В исполненные");
+}
+
+function deferForm(product){
+  beginForm("В архив", [el("p","archive-help","«"+product.name+"» будет временно скрыто из активного вишлиста. Ссылки, цены, фото и история сохранятся. Желание можно вернуть в любой момент.")],
+    async()=>{await api("/products/"+product.id+"/archive","POST",{kind:"deferred"});},null,"В архив");
 }
 
 function shareProduct(product) { openShare("/wish/"+product.id,"Поделиться желанием","Ссылка на товар"); }
@@ -577,8 +588,8 @@ $("copy-share").addEventListener("click", async () => {
 
 function renderOffer(product, offer) {
   const row = el("div", "offer " + (shops[offer.marketplace] || "other"));
-  const marketplace = el("div", "market", offer.marketplace);
-  const link = el("a", "", "Открыть товар");
+  const marketplace = el("div", "market");
+  const link = el("a", "", offer.marketplace);
   try {
     const url = new URL(offer.url);
     if (["http:", "https:"].includes(url.protocol)) link.href = url.href;
@@ -586,16 +597,16 @@ function renderOffer(product, offer) {
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   marketplace.append(link);
-  const price = el("div", "offer-price", money(offer.price));
-  if (Number(offer.price) === Number(product.min_price)) price.append(el("small", "badge best", "Лучшая"));
+  const price = el("div", "offer-price"+(offer.price===null?" no-offer-price":""), offer.price===null?"Цена не указана":money(offer.price));
+  if (offer.price!==null && product.min_price!==null && Number(offer.price) === Number(product.min_price)) price.append(el("small", "badge best", "Лучшая"));
   const date = el("div", "offer-date");
   date.append(el("span", "", "Проверено: " + new Date(offer.updated_at).toLocaleDateString("ru-RU")));
   if (offer.is_stale && !product.archived_at) date.append(el("span", "badge", "Возможно, устарела"));
   const actions = el("div", "offer-actions");
   if (product.can_edit_offers) actions.append(
-    button("Актуальна", async () => { await api("/offers/" + offer.id + "/confirm", "POST"); await load(); }),
+    ...(offer.price===null?[]:[button("Актуальна", async () => { await api("/offers/" + offer.id + "/confirm", "POST"); await load(); })]),
     button("Изменить", () => offerForm(product, offer)),
-    button("Удалить", () => askDelete("/offers/" + offer.id, "Удалить предложение?", offer.marketplace + " · " + money(offer.price) + ". Удалить эту ссылку и цену? История сохранится."), "outline danger"),
+    button("Удалить", () => askDelete("/offers/" + offer.id, "Удалить предложение?", offer.marketplace + " · " + (offer.price===null?"Цена не указана":money(offer.price)) + ". Удалить это предложение? История цен сохранится."), "outline danger"),
   );
   row.append(marketplace, price, date, actions);
   return row;
@@ -714,7 +725,7 @@ async function loadHistory(product, panel) {
       const choice=el("option","",last.marketplace+second+(last.current_offer?"":" (удалено)"));
       choice.value=String(id);selector.append(choice);
     }
-    const cheapest=[...product.offers].sort((a,b)=>Number(a.price)-Number(b.price))[0];
+    const cheapest=product.offers.filter(o=>o.price!==null).sort((a,b)=>Number(a.price)-Number(b.price))[0];
     const current=historySelection.get(product.id);
     const selected=grouped.has(current)?current:grouped.has(cheapest?.id)?cheapest.id:grouped.keys().next().value;
     selector.value=String(selected);
@@ -825,14 +836,17 @@ function renderProduct(product) {
   info.append(titleRow);
   if (product.description) info.append(el("p", "description", product.description));
   if (archived) {
-    info.append(el("p","archived-meta","Исполнено: "+new Date(product.archived_at).toLocaleDateString("ru-RU")+
+    info.append(el("p","archived-meta",(product.archive_kind==="deferred"?"В архиве с ":"Исполнено: ")+new Date(product.archived_at).toLocaleDateString("ru-RU")+
       (product.completed_price!==null?" · Покупка: "+money(product.completed_price):"")));
   }
   const controls = el("div", "product-controls");
   if(product.can_edit_offers) controls.append(button("＋ Предложение", () => offerForm(product), product.can_manage?"action-primary":"action-secondary"));
   if(product.can_manage) controls.append(
     button("Изменить", () => productForm(product), "action-secondary"),
-    archived?button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"action-primary"):button("Исполнено",()=>archiveForm(product),"action-secondary"),
+    ...(archived?[button("Восстановить",async()=>{await api("/products/"+product.id+"/restore","POST");await load();},"action-primary")]:[
+      button("Исполнено",()=>archiveForm(product),"action-secondary"),
+      button("В архив",()=>deferForm(product),"action-secondary")
+    ]),
   );
   if(product.can_share) controls.append(button("Поделиться",()=>shareProduct(product),"action-secondary"));
   if(!archived&&!product.can_manage&&(product.can_copy||!user))controls.append(copyAction(product));
@@ -873,7 +887,7 @@ function renderProduct(product) {
   const panel = el("section","offers-panel");
   panel.id = "offers-" + product.id;
   panel.setAttribute("aria-label","Предложения: " + product.name);
-  const offers = [...product.offers].sort((a,b) => Number(a.price) - Number(b.price));
+  const offers = [...product.offers].sort((a,b) => (a.price===null)-(b.price===null) || Number(a.price)-Number(b.price));
   if (!offers.length) panel.append(el("p", "no-offers", "Предложений пока нет."));
   for (const offer of offers) panel.append(renderOffer(product, offer));
   const historyPanel=el("section","history-panel");
@@ -929,6 +943,17 @@ function renderSummary(summary) {
   $("stale-dot").hidden = !summary.stale_count;
   $("active-count").textContent=summary.active_count;
   $("archive-count").textContent=summary.archived_count;
+  $("deferred-count").textContent=summary.deferred_count;
+  const market=$("market-filter"), selected=market.value;
+  for(const opt of [...market.options])if(opt.dataset.domain==="true")opt.remove();
+  for(const domain of summary.marketplaces||[]){
+    if([...market.options].some(o=>o.value===domain))continue;
+    const opt=el("option","",domain);opt.value=domain;opt.dataset.domain="true";market.append(opt);
+  }
+  if(selected&&!([...market.options].some(o=>o.value===selected))){
+    const opt=el("option","",selected);opt.value=selected;opt.dataset.domain="true";market.append(opt);
+  }
+  market.value=selected;
   $("wishlist-total").textContent=money(summary.total_price);
   $("priced-caption").textContent="По лучшим ценам · "+summary.priced_count+" из "+summary.active_count+" товаров с ценой";
 }
@@ -1022,7 +1047,8 @@ function render(products) {
     const empty = el("div", "empty");
     if(detailId){empty.append(el("h3","","Желание не найдено"),el("p","","Возможно, товар был удалён."));}
     else if(hasFilters())empty.append(el("h3","","Ничего не найдено"),el("p","","Попробуй изменить поиск или фильтры."),button("Сбросить фильтры",resetFilters,"outline"));
-    else if(view==="archived")empty.append(el("h3","","Архив пока пуст"),el("p","","После исполнения желания отметь его в карточке товара."));
+    else if(view==="archived")empty.append(el("h3","","Пока нет исполненных желаний"));
+    else if(view==="deferred")empty.append(el("h3","","Архив пока пуст"),el("p","","Сюда можно временно отложить желания."));
     else {empty.append(el("h3", "", "Вишлист пока пуст"));if(ownsList)empty.append(el("p","","Добавь первый товар, ссылки и цены."),button("＋ Добавить товар", () => productForm(), "red"));}
     root.append(empty);
   } else products.forEach((product,index)=>{
@@ -1040,13 +1066,16 @@ function resetFilters() {
 function switchView(next) {
   if(view===next)return;
   view=next;
+  expanded.clear();
   $("active-tab").classList.toggle("active",view==="active");
   $("archive-tab").classList.toggle("active",view==="archived");
+  $("deferred-tab").classList.toggle("active",view==="deferred");
   $("active-tab").setAttribute("aria-pressed",String(view==="active"));
   $("archive-tab").setAttribute("aria-pressed",String(view==="archived"));
-  $("archive-sort").hidden=view!=="archived";
-  $("manual-sort").hidden=view==="archived";
-  $("sort").value=view==="archived"?"archived_newest":activeSort;
+  $("deferred-tab").setAttribute("aria-pressed",String(view==="deferred"));
+  $("archive-sort").hidden=view==="active";
+  $("manual-sort").hidden=view!=="active";
+  $("sort").value=view==="active"?activeSort:"archived_newest";
   resetFilters();
 }
 function filtersQuery(){
@@ -1130,11 +1159,11 @@ async function load() {
 function scheduleLoad(){++loadId;clearTimeout(searchTimer);searchTimer=setTimeout(load,220);}
 if(detailId){
   $("hero").hidden=true;$("list-controls").hidden=true;$("shared-header").hidden=false;
-  expanded.add(detailId);
 }else{
   $("add-product").addEventListener("click", () => productForm());
   $("active-tab").addEventListener("click",()=>switchView("active"));
   $("archive-tab").addEventListener("click",()=>switchView("archived"));
+  $("deferred-tab").addEventListener("click",()=>switchView("deferred"));
   $("reset-filters").addEventListener("click",resetFilters);
   for(const id of ["min-price","max-price"])configurePrice($(id));
   for(const id of ["search","min-price","max-price"])$(id).addEventListener("input",scheduleLoad);
@@ -1142,7 +1171,7 @@ if(detailId){
   $("sort").addEventListener("change",()=>{
     if(view==="active"){
       activeSort=$("sort").value;
-      try{localStorage.setItem("wishtrack-sort:"+(profile?.username||""),activeSort);}catch(e){}
+      try{localStorage.setItem("wishtrack-sort-v2:"+(profile?.username||""),activeSort);}catch(e){}
     }
     load();
   });
@@ -1384,25 +1413,11 @@ function barGroup(title, entries) {
 async function statsPanel() {
   const stats=await api("/stats");
   const grid=el("div","stats-grid");
-  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("Стоимость желаний",money(stats.total_price)),metric("Потрачено (известные покупки)",money(stats.spent)));
+  grid.append(metric("Активных желаний",stats.active),metric("Исполнено",stats.completed),metric("В архиве",stats.deferred),metric("Стоимость желаний",money(stats.total_price)),metric("Потрачено (известные покупки)",money(stats.spent)));
   const progress=el("section","stat-progress"),track=el("div","stat-track"),fill=el("div","stat-fill");
   fill.style.width=stats.completion_percent+"%";track.append(fill);
   progress.append(el("h3","","Исполнено "+stats.completion_percent+"%"),track,el("p","upload-help","Фактическая цена указана у "+stats.known_purchases+" из "+stats.completed+" исполненных желаний."));
   showPanel("Статистика",[grid,progress,barGroup("Приоритет активных желаний",Object.entries(stats.priority).map(([k,v])=>[priorityNames[k],v])),barGroup("Предложения по магазинам",Object.entries(stats.shops))]);
-}
-const activityLabels={product_created:"Желание добавлено",product_copied:"Желание скопировано",product_updated:"Желание изменено",product_deleted:"Желание удалено",offer_created:"Предложение добавлено",offer_updated:"Предложение изменено",offer_deleted:"Предложение удалено",offer_confirmed:"Цена подтверждена",archived:"Желание исполнено",restored:"Желание восстановлено",settings:"Настройки изменены",import:"Импорт",profile_updated:"Профиль изменён",reordered:"Изменён порядок желаний",comment_created:"Комментарий добавлен",comment_updated:"Комментарий изменён",comment_deleted:"Комментарий удалён"};
-async function activityPanel(){
-  const list=el("div","activity-list");let offset=0;
-  const more=button("Показать ещё",async()=>{await next();},"outline");
-  async function next(){
-    const rows=await api("/activity?limit=30&offset="+offset);
-    for(const a of rows){const item=el("article","activity-item"),head=el("div","activity-heading");
-      head.append(el("strong","",activityLabels[a.action]||a.action),el("span","activity-time",dateTime(a.created_at)));
-      item.append(head,el("div","","«"+a.subject+"» · "+a.actor));if(a.detail)item.append(el("p","activity-detail",a.detail));list.append(item);}
-    if(!offset&&!rows.length)list.append(el("p","upload-help","Новые действия появятся здесь."));
-    offset+=rows.length;more.hidden=rows.length<30;
-  }
-  await next();showPanel("История действий",[list,more]);
 }
 async function downloadBackup(){
   assertActivePage();
@@ -1578,7 +1593,7 @@ function wireAccount(){
   for(const id of ["login-btn","welcome-login"])$(id).addEventListener("click",()=>authForm(false));
   for(const id of ["register-btn","welcome-register"])$(id).addEventListener("click",()=>authForm(true));
   $("logout-btn").addEventListener("click",async()=>{try{await api("/auth/logout","POST");location.href="/";}catch(error){notify(userMessage(error));}});
-  for(const [id,handler] of [["settings-btn",settingsForm],["stats-btn",statsPanel],["activity-btn",activityPanel],["backup-btn",backupPanel],["share-list",()=>openShare("/u/"+user.username,"Поделиться вишлистом","Ссылка на вишлист")]]) {
+  for(const [id,handler] of [["settings-btn",settingsForm],["stats-btn",statsPanel],["backup-btn",backupPanel],["share-list",()=>openShare("/u/"+user.username,"Поделиться вишлистом","Ссылка на вишлист")]]) {
     $(id).addEventListener("click",async()=>{try{await handler();}catch(error){notify(userMessage(error));}});
   }
 }
@@ -1619,6 +1634,7 @@ async function initialize(){
   try{
     const me=await api("/auth/me");applyAccountInfo(me);
     document.body.classList.toggle("auth-screen",!detailId&&!profileUsername&&!user);
+    document.body.classList.toggle("signed-in",!!user);
     wireAccount();
     if(!detailId&&!profileUsername&&!user){
       $("welcome").hidden=false;$("setup-message").hidden=!setupRequired;$("welcome-register").hidden=setupRequired;initialized=true;return;
@@ -1627,12 +1643,12 @@ async function initialize(){
     if(!detailId){
       profile=profileUsername?await api("/profile/"+encodeURIComponent(profileUsername)):user;
       ownsList=!!user && user.username===profile.username;
-      activeSort=ownsList?"price_asc":"manual";
-      try{const saved=localStorage.getItem("wishtrack-sort:"+profile.username);if(["manual","price_asc","price_desc","newest","priority"].includes(saved))activeSort=saved;}catch(e){}
+      activeSort=ownsList?"newest":"manual";
+      try{const saved=localStorage.getItem("wishtrack-sort-v2:"+profile.username);if(["manual","price_asc","price_desc","newest","priority"].includes(saved))activeSort=saved;}catch(e){}
       $("sort").value=activeSort;
       privacyUi();syncSubscriptionButtons();renderProfile();
       $("list-title").textContent=ownsList?"Мой вишлист":"Вишлист · "+profile.display_name;
-      $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
+      $("add-product").hidden=!ownsList;$("archive-tab").hidden=!ownsList;$("deferred-tab").hidden=!ownsList;$("owner-tools").hidden=!ownsList;
       document.title=ownsList?"WishTrack — мой вишлист":"WishTrack — "+profile.display_name;
     }
     ready=true;await load();initialized=true;

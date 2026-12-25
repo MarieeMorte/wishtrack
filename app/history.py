@@ -19,7 +19,7 @@ def seed_known_prices(engine) -> None:
     with Session(engine) as session:
         rows = session.execute(
             select(Offer.id, Offer.product_id, Offer.marketplace, Offer.url, Offer.price, Offer.updated_at)
-            .where(~select(PricePoint.id).where(
+            .where(Offer.price.is_not(None), ~select(PricePoint.id).where(
                 PricePoint.product_id == Offer.product_id,
                 PricePoint.offer_id == Offer.id,
             ).exists())
