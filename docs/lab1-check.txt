@@ -1,0 +1,340 @@
+﻿**********************
+Начало записи сценария Windows PowerShell
+Время начала: 20261225164508
+Имя пользователя: DESKTOP-17LVP68\Admin
+Запуск от имени пользователя: DESKTOP-17LVP68\Admin
+Имя конфигурации: 
+Компьютер: DESKTOP-17LVP68 (Microsoft Windows NT 10.0.19045.0)
+Ведущее приложение: powershell.exe -NoExit -ExecutionPolicy Bypass -File C:\Program Files\JetBrains\PyCharm 2025.1.1.1\plugins\terminal\shell-integrations\powershell\powershell-integration.ps1
+ИД процесса: 29508
+PSVersion: 5.1.19041.6456
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.19041.6456
+BuildVersion: 10.0.19041.6456
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+Транскрибирование запущено, выходной файл docs/lab1-check.txt
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -I http://wishtrack.test/ | Out-Host
+HTTP/1.1 301 Moved Permanently
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:45:36 GMT
+Content-Type: text/html
+Content-Length: 170
+Connection: keep-alive
+Location: https://wishtrack.test/
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -I https://wishtrack.test/ | Out-Host
+HTTP/1.1 200 OK
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:45:57 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 12458
+Last-Modified: Fri, 25 Dec 2026 02:43:40 GMT
+Connection: keep-alive
+ETag: "6b2dd85c-30aa"
+Cache-Control: no-cache, must-revalidate
+Accept-Ranges: bytes
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -I https://wishtrack.test/static/style.css | Out-Host
+HTTP/1.1 200 OK
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:46:15 GMT
+Content-Type: text/css
+Content-Length: 68148
+Last-Modified: Fri, 25 Dec 2026 03:16:10 GMT
+Connection: keep-alive
+ETag: "6b2ddffa-10a34"
+Cache-Control: no-cache, must-revalidate
+Accept-Ranges: bytes
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -I https://wishtrack.test/static/script.js | Out-Host
+HTTP/1.1 200 OK
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:46:26 GMT
+Content-Type: application/javascript; charset=utf-8
+Content-Length: 112001
+Last-Modified: Fri, 25 Dec 2026 03:31:16 GMT
+Connection: keep-alive
+ETag: "6b2de384-1b581"
+Cache-Control: no-cache, must-revalidate
+Accept-Ranges: bytes
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>1..6 | ForEach-Object {
+    curl.exe -ksS -D - -o NUL `
+        https://wishtrack.test/api/health |
+        Select-String "HTTP/|X-Backend-ID"
+    Start-Sleep -Milliseconds 200
+} | Out-Host
+
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-1
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-1
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-1
+
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i https://wishtrack.test/docs/ | Out-Host
+HTTP/1.1 200 OK
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:53:04 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 458
+Last-Modified: Fri, 25 Dec 2026 13:28:12 GMT
+Connection: keep-alive
+ETag: "6b2e6f6c-1ca"
+Accept-Ranges: bytes
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>WishTrack тАФ ╨Ф╨╛╨║╤Г╨╝╨╡╨╜╤В╨░╤Ж╨╕╤П</title>
+</head>
+<body style="background:#28142f;color:#fff4e8;
+             font-family:Arial;text-align:center;padding:80px">
+    <h1>WishTrack Documentation</h1>
+    <p>╨н╤В╨░ ╤Б╤В╤А╨░╨╜╨╕╤Ж╨░ ╨┐╤А╨╡╨┤╨╛╤Б╤В╨░╨▓╨╗╨╡╨╜╨░ Nginx ╤З╨╡╤А╨╡╨╖ alias.</p>
+    <a href="/" style="color:#e9b94e">╨Э╨░ ╨│╨╗╨░╨▓╨╜╤Г╤О</a>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i https://demo.test/ | Out-Host
+HTTP/1.1 200 OK
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:53:48 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 374
+Last-Modified: Fri, 25 Dec 2026 13:28:23 GMT
+Connection: keep-alive
+ETag: "6b2e6f77-176"
+Accept-Ranges: bytes
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Demo Project</title>
+</head>
+<body style="background:#182f3a;color:white;
+             font-family:Arial;text-align:center;padding:80px">
+    <h1>Demo Project</h1>
+    <p>╨н╤В╨╛ ╨╛╤В╨┤╨╡╨╗╤М╨╜╤Л╨╣ ╨▓╨╕╤А╤В╤Г╨░╨╗╤М╨╜╤Л╨╣ ╤Е╨╛╤Б╤В.</p>
+    <p>╨Ф╨╛╨╝╨╡╨╜: demo.test</p>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i https://demo.test/api/health | Out-Host
+HTTP/1.1 404 Not Found
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:54:06 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 154
+Connection: keep-alive
+
+<html>
+<head><title>404 Not Found</title></head>
+<body>
+<center><h1>404 Not Found</h1></center>
+<hr><center>nginx/1.31.11</center>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i https://wishtrack.test/ `
+    -H "Host: unknown.test" | Out-Host
+HTTP/1.1 421 Misdirected Request
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:54:19 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 174
+Connection: keep-alive
+
+<html>
+<head><title>421 Misdirected Request</title></head>
+<body>
+<center><h1>421 Misdirected Request</h1></center>
+<hr><center>nginx/1.31.11</center>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -ksS --parallel --parallel-max 25 `
+    -o NUL -w "%{http_code}`n" `
+    "https://wishtrack.test/api/health?probe=[1-120]" |
+    Group-Object |
+    Select-Object Name, Count |
+    Format-Table -AutoSize |
+    Out-Host
+
+Name Count
+---- -----
+200     47
+429     73
+
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i https://wishtrack.test/admin | Out-Host
+HTTP/1.1 401 Unauthorized
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:55:08 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 180
+Connection: keep-alive
+WWW-Authenticate: Basic realm="WishTrack Administration"
+
+<html>
+<head><title>401 Authorization Required</title></head>
+<body>
+<center><h1>401 Authorization Required</h1></center>
+<hr><center>nginx/1.31.11</center>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i -u admin https://wishtrack.test/admin | Out-Host
+HTTP/1.1 200 OK
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:55:32 GMT
+Content-Type: application/octet-stream
+Content-Length: 458
+Last-Modified: Fri, 25 Dec 2026 13:27:58 GMT
+Connection: keep-alive
+ETag: "6b2e6f5e-1ca"
+Accept-Ranges: bytes
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>WishTrack тАФ ╨Р╨┤╨╝╨╕╨╜╨╕╤Б╤В╤А╨╕╤А╨╛╨▓╨░╨╜╨╕╨╡</title>
+</head>
+<body style="background:#28142f;color:#fff4e8;
+             font-family:Arial;text-align:center;padding:80px">
+    <h1>WishTrack Admin</h1>
+    <p>╨Р╨▓╤В╨╛╤А╨╕╨╖╨░╤Ж╨╕╤П ╤З╨╡╤А╨╡╨╖ Nginx ╤Г╤Б╨┐╨╡╤И╨╜╨╛ ╨┐╤А╨╛╨╣╨┤╨╡╨╜╨░.</p>
+    <a href="/" style="color:#e9b94e">╨Э╨░ ╨│╨╗╨░╨▓╨╜╤Г╤О</a>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe -k -i https://wishtrack.test/not-found | Out-Host
+HTTP/1.1 404 Not Found
+Server: nginx/1.31.11
+Date: Fri, 25 Dec 2026 13:55:48 GMT
+Content-Type: text/html; charset=utf-8
+Content-Length: 1164
+Connection: keep-alive
+ETag: "6b2e6f52-48c"
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>404 тАФ WishTrack</title>
+    <style>
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            background: #28142f;
+            color: #fff4e8;
+            text-align: center;
+            font-family: Georgia, serif;
+        }
+        h1 {
+            color: #e9b94e;
+            font-size: 112px;
+            margin: 0;
+        }
+        a {
+            display: inline-block;
+            margin-top: 20px;
+            color: #28142f;
+            background: #e9b94e;
+            padding: 14px 24px;
+            border-radius: 12px;
+            text-decoration: none;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+<main>
+    <h1>404</h1>
+    <h2>╨Ъ╨░╨╢╨╡╤В╤Б╤П, ╤Н╤В╨╛ ╨╢╨╡╨╗╨░╨╜╨╕╨╡ ╨┐╨╛╤В╨╡╤А╤П╨╗╨╛╤Б╤М</h2>
+    <p>╨Ч╨░╨┐╤А╨░╤И╨╕╨▓╨░╨╡╨╝╨░╤П ╤Б╤В╤А╨░╨╜╨╕╤Ж╨░ ╨╜╨╡ ╨╜╨░╨╣╨┤╨╡╨╜╨░.</p>
+    <a href="/">╨Т╨╡╤А╨╜╤Г╤В╤М╤Б╤П ╨▓ WishTrack</a>
+</main>
+</body>
+</html>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>curl.exe --connect-timeout 2 `
+    http://127.0.0.1:8001/api/health
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>1..6 | ForEach-Object {
+    curl.exe -ksS -D - -o NUL `
+        https://wishtrack.test/api/health |
+        Select-String "HTTP/|X-Backend-ID"
+    Start-Sleep -Milliseconds 200
+} | Out-Host
+
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>Start-Sleep -Seconds 10
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>1..6 | ForEach-Object {
+    curl.exe -ksS -D - -o NUL `
+        https://wishtrack.test/api/health |
+        Select-String "HTTP/|X-Backend-ID"
+    Start-Sleep -Milliseconds 200
+} | Out-Host
+
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-1
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+HTTP/1.1 200 OK
+x-backend-id: backend-1
+HTTP/1.1 200 OK
+x-backend-id: backend-2
+
+
+(.venv) PS C:\Users\Admin\PycharmProjects\WishTrack>
+PS>Stop-Transcript
+**********************
+Конец записи протокола Windows PowerShell
+Время окончания: 20261225171236
+**********************
