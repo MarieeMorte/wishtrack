@@ -6,3 +6,5 @@ __pycache__/
 .pytest_cache/
 *.sqlite3
 .coverage
+nginx/runtime/
+nginx/tls/

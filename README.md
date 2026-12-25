@@ -4,7 +4,7 @@
 
 WishTrack — многопользовательский сервис, в котором можно собрать желания в одном месте, сравнивать предложения магазинов и делиться вишлистом с друзьями. Посетители могут помочь найти более выгодную покупку или подготовить подарок, не раскрывая сюрприз владельцу.
 
-Лабораторная работа № 0 по дисциплине «Введение в облачные технологии».
+Лабораторные работы № 0 и № 1 по дисциплине «Введение в облачные технологии».
 
 **Автор:** Борзова Дарья Максимовна, К3240.
 
@@ -75,6 +75,7 @@ WishTrack — многопользовательский сервис, в кот
 - **База данных:** PostgreSQL.
 - **Frontend:** HTML, CSS, JavaScript без дополнительных фреймворков.
 - **Авторизация:** серверные сессии, Telegram Bot API (long polling).
+- **Reverse proxy:** Nginx, HTTPS, балансировка нагрузки, ограничение частоты запросов.
 - **Тестирование:** pytest.
 
 ```text
@@ -173,6 +174,190 @@ COOKIE_SECURE=0
 Токен бота храните только в локальном `.env`. Для одного бота запускайте один экземпляр воркера.
 
 </details>
+
+## Запуск через Nginx (лабораторная работа № 1)
+
+Nginx выступает единой точкой входа в WishTrack, самостоятельно обслуживает статические файлы фронтенда и распределяет запросы REST API между двумя экземплярами FastAPI.
+
+```text
+                       ┌── Frontend (HTML, CSS, JS)
+Браузер ── HTTPS ── Nginx
+                       ├── FastAPI :8001 ──┐
+                       └── FastAPI :8002 ──┴── PostgreSQL
+```
+
+### Реализованные возможности
+
+- HTTPS с самоподписанным TLS-сертификатом и перенаправление HTTP на HTTPS.
+- Раздельное обслуживание фронтенда и REST API.
+- Балансировка нагрузки Round Robin и перенаправление запросов на доступный бэкенд при отказе второго экземпляра.
+- Виртуальные хосты `wishtrack.test` и `demo.test`.
+- Ограничение частоты запросов к API.
+- Использование `alias` для каталога документации.
+- HTTP Basic Authentication для `/admin`.
+- Собственная страница ошибки 404.
+
+### 1. Подготовка окружения
+
+Настройте PostgreSQL и установите зависимости Python согласно предыдущему разделу.
+
+Скачайте [Nginx для Windows](https://nginx.org/en/download.html) и распакуйте его в `C:\nginx`.
+
+Из корневого каталога WishTrack выполните:
+
+```powershell
+New-Item -ItemType Directory -Force nginx/runtime, nginx/tls
+
+Copy-Item C:\nginx\conf\mime.types nginx\runtime\mime.types
+```
+
+### 2. Настройка локальных доменов
+
+Откройте от имени администратора файл:
+
+```text
+C:\Windows\System32\drivers\etc\hosts
+```
+
+Добавьте следующие строки:
+
+```text
+127.0.0.1 wishtrack.test
+127.0.0.1 demo.test
+```
+
+После сохранения выполните:
+
+```powershell
+ipconfig /flushdns
+```
+
+### 3. Генерация TLS-сертификата
+
+Используется OpenSSL, входящий в состав Git for Windows.
+
+```powershell
+$openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+
+& $openssl req -x509 -newkey rsa:2048 -sha256 -nodes `
+    -days 365 `
+    -keyout nginx/tls/wishtrack.key `
+    -out nginx/tls/wishtrack.crt `
+    -config nginx/openssl.cnf
+```
+
+Сертификат и приватный ключ создаются локально и не добавляются в репозиторий.
+
+### 4. Настройка Basic Authentication
+
+Создайте пароль для пользователя `admin`:
+
+```powershell
+$hash = & $openssl passwd -apr1
+
+"admin:$hash" | Set-Content `
+    nginx/runtime/.htpasswd -Encoding ascii
+```
+
+### 5. Запуск двух экземпляров бэкенда
+
+В файле `.env` установите:
+
+```dotenv
+COOKIE_SECURE=1
+```
+
+Остановите ранее запущенный экземпляр приложения, если он ещё работает.
+
+В первом терминале:
+
+```powershell
+$env:BACKEND_ID = "backend-1"
+
+.\.venv\Scripts\python.exe -m uvicorn app.main:app `
+    --host 127.0.0.1 --port 8001
+```
+
+После завершения инициализации первого экземпляра во втором терминале:
+
+```powershell
+$env:BACKEND_ID = "backend-2"
+
+.\.venv\Scripts\python.exe -m uvicorn app.main:app `
+    --host 127.0.0.1 --port 8002
+```
+
+Оба экземпляра используют общую базу данных PostgreSQL. При необходимости Telegram-бот запускается отдельно в единственном экземпляре, как описано в предыдущем разделе.
+
+### 6. Запуск Nginx
+
+В третьем терминале из корневого каталога проекта:
+
+```powershell
+$nginx = "C:\nginx\nginx.exe"
+$prefix = (Get-Location).Path.Replace('\','/') + '/'
+
+& $nginx -p $prefix -c nginx.conf -t
+```
+
+При успешной проверке конфигурации:
+
+```powershell
+Start-Process -FilePath $nginx `
+    -ArgumentList "-p `"$prefix`" -c nginx.conf" `
+    -WorkingDirectory (Get-Location).Path
+```
+
+### 7. Доступные адреса
+
+| Адрес | Назначение |
+|---|---|
+| https://wishtrack.test/ | Основной сервис |
+| https://wishtrack.test/api/health | Проверка доступности API и базы данных |
+| https://wishtrack.test/docs/ | Документация, предоставляемая через alias |
+| https://wishtrack.test/admin | Страница с Basic Authentication |
+| https://demo.test/ | Второй виртуальный хост |
+
+При первом открытии локального сайта браузер может предупредить о недоверенном сертификате, поскольку используется самоподписанный сертификат. При использовании VPN или прокси локальные домены должны оставаться доступными напрямую.
+
+### 8. Проверка балансировки и отказоустойчивости
+
+```powershell
+1..6 | ForEach-Object {
+    curl.exe -ksS -D - -o NUL `
+        https://wishtrack.test/api/health |
+        Select-String "HTTP/|X-Backend-ID"
+    Start-Sleep -Milliseconds 200
+}
+```
+
+Заголовок `X-Backend-ID` позволяет определить экземпляр бэкенда, обработавший запрос. Флаг `-k` используется только для проверки локального самоподписанного сертификата.
+
+Для проверки отказоустойчивости остановите один из экземпляров FastAPI через Ctrl+C и повторите запросы. Доступный экземпляр должен продолжить обработку запросов с HTTP-статусом 200. После повторного запуска остановленного экземпляра проверьте восстановление балансировки.
+
+Результаты проверок: [lab1-check.txt](docs/lab1-check.txt).
+
+### 9. Управление Nginx
+
+Проверка конфигурации:
+
+```powershell
+& $nginx -p $prefix -c nginx.conf -t
+```
+
+Перезагрузка конфигурации:
+
+```powershell
+& $nginx -p $prefix -c nginx.conf -s reload
+```
+
+Корректная остановка:
+
+```powershell
+& $nginx -p $prefix -c nginx.conf -s quit
+```
+
+Для возвращения к запуску приложения напрямую по HTTP установите `COOKIE_SECURE=0` в файле `.env` и перезапустите FastAPI.
 
 ## Как пользоваться
 
