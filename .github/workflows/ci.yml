@@ -1,0 +1,151 @@
+name: WishTrack CI/CD
+
+on:
+  push:
+    branches:
+      - lab3-ci-cd
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+
+permissions:
+  contents: read
+
+env:
+  BACKEND_IMAGE: ghcr.io/marieemorte/wishtrack-backend:${{ github.sha }}
+  FRONTEND_IMAGE: ghcr.io/marieemorte/wishtrack-frontend:${{ github.sha }}
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  lint-test:
+    name: Lint and Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install ruff==0.15.7
+
+      - name: Run Ruff
+        run: python -m ruff check --select F63,F7,F82 app tests
+
+      - name: Run pytest
+        run: python -m pytest -q --disable-warnings
+
+  build-scan-publish:
+    name: Build, Scan and Publish
+    needs: lint-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.BACKEND_IMAGE }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Build frontend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: Dockerfile.frontend
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.FRONTEND_IMAGE }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+      - name: Scan images with Trivy
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+
+          for component in backend frontend; do
+            image="ghcr.io/marieemorte/wishtrack-${component}:${GITHUB_SHA}"
+            report="$RUNNER_TEMP/trivy-${component}.json"
+
+            echo "Image: $image"
+
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+              "$TRIVY_IMAGE" image \
+              --image-src docker \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --format json \
+              --exit-code 0 \
+              "$image" > "$report"
+
+            jq -r '[.Results[]?.Vulnerabilities[]?] | "CRITICAL: \(map(select(.Severity == "CRITICAL")) | length) | HIGH: \(map(select(.Severity == "HIGH")) | length)"' "$report"
+          done
+
+      - name: Upload Trivy reports
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: trivy-reports
+          path: ${{ runner.temp }}/trivy-*.json
+          retention-days: 7
+
+      - name: Security gate
+        run: |
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            echo "Security gate: $image"
+
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+              "$TRIVY_IMAGE" image \
+              --image-src docker \
+              --scanners vuln \
+              --severity CRITICAL \
+              --exit-code 1 \
+              --skip-db-update \
+              "$image"
+          done
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish images
+        run: |
+          docker push "$BACKEND_IMAGE"
+          docker push "$FRONTEND_IMAGE"
