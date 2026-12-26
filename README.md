@@ -4,12 +4,13 @@
 
 WishTrack — многопользовательский сервис, в котором можно собрать желания в одном месте, сравнивать предложения магазинов и делиться вишлистом с друзьями. Посетители могут помочь найти более выгодную покупку или подготовить подарок, не раскрывая сюрприз владельцу.
 
-Лабораторные работы № 0, № 1 и № 2 по дисциплине «Введение в облачные технологии».
+Лабораторные работы № 0, № 1, № 2 и № 3 по дисциплине «Введение в облачные технологии».
 
 **Автор:** Борзова Дарья Максимовна, К3240.
 
 - [Отчёт по лабораторной работе № 1 — Nginx](docs/lab1/README.md).
 - [Отчёт по лабораторной работе № 2 — Docker](docs/lab2/README.md).
+- [Отчёт по лабораторной работе № 3 — CI/CD](docs/lab3/README.md).
 
 Для запуска всего стека в контейнерах см. [инструкцию Docker Compose](#запуск-через-docker-compose-лабораторная-работа--2).
 
@@ -83,6 +84,7 @@ WishTrack — многопользовательский сервис, в кот
 - **Reverse proxy:** Nginx, HTTPS, балансировка нагрузки, ограничение частоты запросов.
 - **Контейнеризация:** Docker, Docker Compose, именованный том PostgreSQL и изолированные сети.
 - **Тестирование:** pytest.
+- **CI/CD:** GitHub Actions, Ruff, Trivy, GitHub Container Registry, self-hosted runner.
 
 ```text
 Браузер ── REST API ── FastAPI ─────────── PostgreSQL
@@ -464,6 +466,47 @@ docker image ls wishtrack-backend
 ```
 
 Подробные конфигурации, сравнение размеров и времени пересборки, а также результаты проверок сохранения данных и сетевой изоляции находятся в [отчёте по лабораторной работе № 2](docs/lab2/README.md).
+
+</details>
+
+## CI/CD (лабораторная работа № 3)
+
+[GitHub Actions](https://github.com/MarieeMorte/wishtrack/actions) проверяет код (Ruff и pytest), собирает образы фронтенда и бэкенда, сканирует их с помощью Trivy и публикует в GitHub Container Registry (GHCR). При включённом деплое self-hosted runner обновляет отдельный Compose-проект и проверяет `/api/health`. Ошибка тестов или наличие CRITICAL-уязвимостей блокирует публикацию и деплой.
+
+- [Основной workflow](.github/workflows/ci.yml)
+- [Учебный плохой workflow](.github/workflows/ci-bad.yml)
+- [Конфигурация деплоя](docker-compose.deploy.yml)
+- [Отчёт и результаты проверок](docs/lab3/README.md)
+
+<details>
+<summary>Настройка автоматического деплоя (Windows / PowerShell)</summary>
+
+Деплой выполняется на собственном Windows x64 runner с запущенным Docker Desktop в режиме Linux-контейнеров. Для работы на личном компьютере используйте приватный репозиторий; перед возвращением публичного доступа отключите деплой и удалите регистрацию runner.
+
+1. В настройках репозитория (`Settings → Actions → Runners`) зарегистрируйте self-hosted runner для Windows x64 с дополнительной меткой `wishtrack-lab3`.
+2. В `Settings → Secrets and variables → Actions` создайте repository secret `LAB3_DB_PASSWORD` с паролем для контейнерной PostgreSQL. При существующем томе используйте его прежний пароль.
+3. Создайте repository variable `LAB3_DEPLOY_ENABLED` со значением `true`.
+4. Запустите runner из каталога, в котором он установлен:
+
+```powershell
+.\run.cmd
+```
+
+Workflow запускается при push в ветки `main` и `lab3-ci-cd` (изменения только в `docs/**` и `README.md` не запускают CI/CD). Вход в GHCR выполняется с помощью автоматически предоставляемого `GITHUB_TOKEN`. Фронтенд и бэкенд развёртываются из опубликованных образов с тегом SHA коммита, без пересборки на runner.
+
+- [Открыть WishTrack](http://127.0.0.1:8081/)
+- [Проверить API и подключение к PostgreSQL](http://127.0.0.1:8081/api/health)
+
+Проверка из PowerShell:
+
+```powershell
+docker ps --filter "label=com.docker.compose.project=wishtrack-lab3"
+curl.exe --noproxy "*" -i http://127.0.0.1:8081/api/health
+```
+
+Проект `wishtrack-lab3` использует отдельный именованный том `wishtrack-lab3_postgres_data` и порт 8081, не затрагивая данные и контейнеры второй лабораторной. Telegram-бот в лабораторном деплое не запускается.
+
+Чтобы отключить новые автоматические развёртывания, установите `LAB3_DEPLOY_ENABLED` в `false`. Это не останавливает уже запущенные контейнеры. Не удаляйте именованные тома, если необходимо сохранить данные.
 
 </details>
 
