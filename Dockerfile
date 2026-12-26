@@ -1,4 +1,4 @@
-FROM python:3.13.12-slim-bookworm AS builder
+FROM python:3.13.18-slim-trixie AS builder
 
 WORKDIR /build
 
@@ -7,13 +7,17 @@ COPY requirements.txt .
 RUN python -m venv /opt/venv && \
     /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
 
-FROM python:3.13.12-slim-bookworm
+FROM python:3.13.18-slim-trixie
 
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
+
+RUN apt-get update && \
+    apt-get upgrade -y && \
+    rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --uid 10001 wishtrack
 
