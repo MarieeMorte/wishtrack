@@ -471,6 +471,9 @@ docker image ls wishtrack-backend
 
 ## CI/CD (лабораторная работа № 3)
 
+<details>
+<summary>Развернуть инструкцию</summary>
+
 [GitHub Actions](https://github.com/MarieeMorte/wishtrack/actions) проверяет код (Ruff и pytest), собирает образы фронтенда и бэкенда, сканирует их с помощью Trivy и публикует в GitHub Container Registry (GHCR). При включённом деплое self-hosted runner обновляет отдельный Compose-проект и проверяет `/api/health`. Ошибка тестов или наличие CRITICAL-уязвимостей блокирует публикацию и деплой.
 
 - [Основной workflow](.github/workflows/ci.yml)
@@ -478,8 +481,7 @@ docker image ls wishtrack-backend
 - [Конфигурация деплоя](docker-compose.deploy.yml)
 - [Отчёт и результаты проверок](docs/lab3/README.md)
 
-<details>
-<summary>Настройка автоматического деплоя (Windows / PowerShell)</summary>
+### Настройка автоматического деплоя (Windows / PowerShell)
 
 Деплой выполняется на собственном Windows x64 runner с запущенным Docker Desktop в режиме Linux-контейнеров. Для работы на личном компьютере используйте приватный репозиторий; перед возвращением публичного доступа отключите деплой и удалите регистрацию runner.
 
