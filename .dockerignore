@@ -1,0 +1,16 @@
+.git/
+.idea/
+.venv/
+.env
+.env.*
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.pytest_cache/
+.coverage
+*.sqlite3
+nginx/runtime/
+nginx/tls/
+docs/
