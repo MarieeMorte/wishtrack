@@ -4,11 +4,14 @@
 
 WishTrack — многопользовательский сервис, в котором можно собрать желания в одном месте, сравнивать предложения магазинов и делиться вишлистом с друзьями. Посетители могут помочь найти более выгодную покупку или подготовить подарок, не раскрывая сюрприз владельцу.
 
-Лабораторные работы № 0 и № 1 по дисциплине «Введение в облачные технологии».
+Лабораторные работы № 0, № 1 и № 2 по дисциплине «Введение в облачные технологии».
 
 **Автор:** Борзова Дарья Максимовна, К3240.
 
-[Отчёт по лабораторной работе № 1 — Nginx](docs/lab1/README.md).
+- [Отчёт по лабораторной работе № 1 — Nginx](docs/lab1/README.md).
+- [Отчёт по лабораторной работе № 2 — Docker](docs/lab2/README.md).
+
+Для запуска всего стека в контейнерах см. [инструкцию Docker Compose](#запуск-через-docker-compose-лабораторная-работа--2).
 
 ## Возможности
 
@@ -78,6 +81,7 @@ WishTrack — многопользовательский сервис, в кот
 - **Frontend:** HTML, CSS, JavaScript без дополнительных фреймворков.
 - **Авторизация:** серверные сессии, Telegram Bot API (long polling).
 - **Reverse proxy:** Nginx, HTTPS, балансировка нагрузки, ограничение частоты запросов.
+- **Контейнеризация:** Docker, Docker Compose, именованный том PostgreSQL и изолированные сети.
 - **Тестирование:** pytest.
 
 ```text
@@ -360,6 +364,98 @@ Start-Process -FilePath $nginx `
 ```
 
 Для возвращения к запуску приложения напрямую по HTTP установите `COOKIE_SECURE=0` в файле `.env` и перезапустите FastAPI.
+
+## Запуск через Docker Compose (лабораторная работа № 2)
+
+Потребуются Git и запущенный Docker Desktop (Linux-контейнеры, для Windows — backend WSL 2). Устанавливать Python, PostgreSQL и Nginx отдельно для этого способа запуска не нужно.
+
+```text
+Браузер ── HTTP :8080 ── Nginx (frontend) ── FastAPI (backend) ── PostgreSQL (db)
+                                                                      │
+                                                                postgres_data
+```
+
+Фронтенд и бэкенд подключены к сети `frontend_net`, а бэкенд и PostgreSQL — к изолированной сети `backend_net`. С хоста доступен только порт фронтенда `127.0.0.1:8080`. Данные контейнерной PostgreSQL хранятся в именованном томе `postgres_data` и не затрагивают локальную базу данных из предыдущих способов запуска.
+
+### 1. Настройка окружения
+
+Из корневого каталога проекта:
+
+```powershell
+if (-not (Test-Path .env.docker)) { Copy-Item .env.docker.example .env.docker }
+```
+
+В файле `.env.docker` задайте собственный пароль `DB_PASSWORD` вместо `change_me`. Параметры `DB_NAME` и `DB_USER` можно оставить без изменений. Файл `.env.docker` не добавляется в Git; существующий локальный `.env` менять не требуется.
+
+### 2. Сборка и запуск
+
+```powershell
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker up -d --build
+docker compose --env-file .env.docker ps
+```
+
+Compose собирает образы фронтенда и бэкенда, поднимает PostgreSQL, создаёт сети и именованный том. Бэкенд запускается после готовности базы данных, а фронтенд — после готовности бэкенда.
+
+- [Открыть WishTrack](http://127.0.0.1:8080/)
+- [Интерактивная документация REST API (Swagger)](http://127.0.0.1:8080/docs)
+- [Проверка доступности сервиса и базы данных](http://127.0.0.1:8080/api/health)
+
+Проверить API из PowerShell:
+
+```powershell
+curl.exe --noproxy "*" -i http://127.0.0.1:8080/api/health
+```
+
+При первом запуске контейнерная база данных пустая: зарегистрируйте новый аккаунт. Локальные аккаунты и данные из PostgreSQL, установленной на Windows, в неё автоматически не переносятся.
+
+<details>
+<summary><b>Подключение Telegram-бота (необязательно)</b></summary>
+
+Заполните `TELEGRAM_BOT_USERNAME` и `TELEGRAM_BOT_TOKEN` в локальном файле `.env.docker`. Если требуется прокси, укажите доступный из контейнера адрес в `TELEGRAM_PROXY` (адрес `127.0.0.1` внутри контейнера указывает на сам контейнер, а не на Windows-хост).
+
+Примените изменения окружения и перезапустите Nginx, чтобы он заново разрешил имя бэкенда, если контейнер был пересоздан:
+
+```powershell
+docker compose --env-file .env.docker up -d --build
+docker compose --env-file .env.docker restart frontend
+```
+
+В отдельном терминале запустите процесс бота внутри контейнера бэкенда:
+
+```powershell
+docker compose --env-file .env.docker exec backend python -m app.telegram_bot
+```
+
+Не запускайте одновременно другой экземпляр бота с тем же токеном. Для остановки процесса бота нажмите Ctrl+C.
+
+</details>
+
+### 3. Остановка и повторный запуск
+
+```powershell
+docker compose --env-file .env.docker down
+```
+
+Команда удаляет контейнеры и сети проекта, но сохраняет именованный том базы данных. Для повторного запуска:
+
+```powershell
+docker compose --env-file .env.docker up -d --build
+```
+
+Не используйте `docker compose down -v`, если нужно сохранить данные контейнерной PostgreSQL.
+
+### 4. Сравнение Docker-образов
+
+В репозитории есть учебный `Dockerfile.bad` и основной оптимизированный `Dockerfile`.
+
+```powershell
+docker build -f Dockerfile.bad -t wishtrack-backend:bad .
+docker build -f Dockerfile -t wishtrack-backend:good .
+docker image ls wishtrack-backend
+```
+
+Подробные конфигурации, сравнение размеров и времени пересборки, а также результаты проверок сохранения данных и сетевой изоляции находятся в [отчёте по лабораторной работе № 2](docs/lab2/README.md).
 
 ## Как пользоваться
 
