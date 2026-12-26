@@ -149,3 +149,52 @@ jobs:
         run: |
           docker push "$BACKEND_IMAGE"
           docker push "$FRONTEND_IMAGE"
+
+
+  deploy:
+    name: Deploy and Verify
+    needs: build-scan-publish
+    if: ${{ vars.LAB3_DEPLOY_ENABLED == 'true' }}
+    runs-on: [self-hosted, Windows, X64, wishtrack-lab3]
+    timeout-minutes: 10
+
+    concurrency:
+      group: wishtrack-lab3
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy with Docker Compose
+        shell: powershell
+        env:
+          DB_PASSWORD: ${{ secrets.LAB3_DB_PASSWORD }}
+        run: |
+          docker compose -f docker-compose.deploy.yml pull
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          docker compose -f docker-compose.deploy.yml up -d --no-build --pull never --wait --wait-timeout 120
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          docker compose -f docker-compose.deploy.yml ps
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify deployment
+        shell: powershell
+        run: |
+          curl.exe --noproxy "*" -fsS -i --retry 5 --retry-connrefused --retry-delay 2 http://127.0.0.1:8081/api/health
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
